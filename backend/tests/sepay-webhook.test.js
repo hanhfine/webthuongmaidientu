@@ -70,7 +70,7 @@ after(async () => {
   await teardown();
 });
 
-test('webhook security: rejects missing, wrong, unequal-length Apikey (401), bad IP (403), bad payload (400), and ignores out transfers (200)', async () => {
+test('[OWASP A02/A08 - Bảo mật Webhook] Chặn thiếu/sai Apikey bằng timingSafeEqual (401), sai IP whitelist (403), sai payload (400)', async () => {
   const payload = makeSepayPayload({ id: 'sec-1', content: 'DH12345678', transferAmount: 100_000 });
 
   const missing = await request(app).post('/api/webhooks/sepay').send(payload);
@@ -127,7 +127,7 @@ test('webhook security: rejects missing, wrong, unequal-length Apikey (401), bad
   assert.equal(negativeAmount.status, 400);
 });
 
-test('happy path: bank order reserves stock, webhook Apikey confirms PAID & order confirmed, releases reservedStock, and emits SSE', async () => {
+test('[OWASP A04/A08 - Thanh toán SePay] Đơn chuyển khoản giữ kho, webhook hợp lệ xác nhận PAID & đồng bộ trạng thái', async () => {
   const { agent, user } = await loginAs();
   const product = await createProduct({ price: 500_000, stock: 5 });
   await addToCart(user._id, [[product, 2]]);
@@ -188,7 +188,7 @@ test('happy path: bank order reserves stock, webhook Apikey confirms PAID & orde
   assert.equal(events[0].status, 'confirmed');
 });
 
-test('duplicate webhook: sequential and concurrent requests with same providerTxnId process only once', async () => {
+test('[OWASP A04/A08 - Chống Replay Attack] Webhook trùng mã providerTxnId (tuần tự & song song) chỉ xử lý đúng 1 lần', async () => {
   const { user } = await createUserAndOrder(500_000);
   const order = user.order;
   const payload = makeSepayPayload({
@@ -218,7 +218,7 @@ test('duplicate webhook: sequential and concurrent requests with same providerTx
   assert.equal(await PaymentTransaction.countDocuments({ providerTxnId: 'dup-txn-777' }), 1);
 });
 
-test('underpayment transitions to PARTIALLY_PAID, accumulates multiple partial transfers, then completes to PAID', async () => {
+test('[OWASP A04 - Thanh toán thiếu] Chuyển thiếu tiền sang PARTIALLY_PAID, cộng dồn nhiều lần chuyển cho đến khi đủ PAID', async () => {
   const { agent, user } = await loginAs();
   const product = await createProduct({ price: 970_000, stock: 4 });
   const order = await placeOrder(user, [[product, 1]], { paymentMethod: 'bank' });
@@ -263,7 +263,7 @@ test('underpayment transitions to PARTIALLY_PAID, accumulates multiple partial t
   assert.equal((await Product.findById(product._id)).reservedStock, 0);
 });
 
-test('overpayment and subsequent transfer on settled PAID order track overpaidAmount cleanly', async () => {
+test('[OWASP A04/A09 - Thanh toán dư] Ghi nhận chính xác tiền thừa (overpaidAmount) và lưu vết lịch sử giao dịch', async () => {
   const admin = await loginAs({ role: 'admin' });
   const { order } = (await createUserAndOrder(500_000)).user;
 
@@ -306,7 +306,7 @@ test('overpayment and subsequent transfer on settled PAID order track overpaidAm
   assert.equal(exceptionsRes.body.items[0].overpaidAmount, 200_000);
 });
 
-test('unmatched content creates UnmatchedTransaction and Admin can reconcile, mark_refunded, or ignore', async () => {
+test('[OWASP A09 - Audit & Đối soát] Giao dịch không khớp tạo UnmatchedTransaction để Admin đối soát hoặc đánh dấu hoàn tiền', async () => {
   const customer = await loginAs();
   const admin = await loginAs({ role: 'admin' });
   const product = await createProduct({ price: 470_000, stock: 3 });
@@ -363,7 +363,7 @@ test('unmatched content creates UnmatchedTransaction and Admin can reconcile, ma
   assert.equal(refundUnmatchedRes.body.unmatched.resolutionStatus, 'RESOLVED_REFUNDED');
 });
 
-test('runExpireReservationsOnce cancels expired PENDING_PAYMENT and moves expired PARTIALLY_PAID to NEED_REFUND', async () => {
+test('[OWASP A04 - Hết hạn giữ kho] Tự động hủy đơn PENDING_PAYMENT quá hạn và chuyển đơn chuyển thiếu quá hạn sang NEED_REFUND', async () => {
   const { user } = await loginAs();
   const p1 = await createProduct({ price: 300_000, stock: 5 });
   const p2 = await createProduct({ price: 400_000, stock: 5 });
@@ -417,7 +417,7 @@ test('runExpireReservationsOnce cancels expired PENDING_PAYMENT and moves expire
   assert.equal((await Promotion.findOne({ code: 'EXP10' })).usedCount, 0);
 });
 
-test('late payment webhook on CANCELLED order recovers when in stock, or aborts atomically to NEED_REFUND when OOS', async () => {
+test('[OWASP A04 - Giao dịch trễ] Webhook đến sau khi đơn đã hủy: phục hồi nguyên tử nếu còn kho hoặc chuyển NEED_REFUND nếu hết kho', async () => {
   const { user } = await loginAs();
   const p1 = await createProduct({ name: 'Recovery Item', price: 200_000, stock: 3 });
   const p2 = await createProduct({ name: 'OOS Item 2', price: 300_000, stock: 1 });
@@ -484,7 +484,7 @@ test('late payment webhook on CANCELLED order recovers when in stock, or aborts 
   assert.equal((await Product.findById(p1._id)).stock, 1);
 });
 
-test('admin refund transitions PAID and NEED_REFUND to REFUNDED, and rejects PENDING_PAYMENT (409)', async () => {
+test('[OWASP A01/A04 - Hoàn tiền Admin] Admin hoàn tiền từ PAID/NEED_REFUND sang REFUNDED, chặn hoàn tiền đơn PENDING_PAYMENT (409)', async () => {
   const admin = await loginAs({ role: 'admin' });
   const { user } = await loginAs();
   const p = await createProduct({ price: 400_000, stock: 5 });
@@ -534,7 +534,7 @@ test('admin refund transitions PAID and NEED_REFUND to REFUNDED, and rejects PEN
   assert.equal(refundNeedRefundRes.body.payment.refundNote, 'Đã hoàn lại tiền cọc');
 });
 
-test('runReconcileOnce catches missed webhook via mocked SePay API and stays idempotent', async () => {
+test('[OWASP A08/A10 - Đối soát Outbound] Cron đối soát gọi API SePay cấu hình cố định bù webhook bị sót và giữ idempotent', async () => {
   const skippedNoToken = await runReconcileOnce();
   assert.equal(skippedNoToken.skipped, true);
   assert.equal(skippedNoToken.reason, 'MISSING_USER_API_TOKEN');
@@ -611,13 +611,13 @@ test('runReconcileOnce catches missed webhook via mocked SePay API and stays ide
   assert.equal(thirdCron.duplicatedCount, 1);
 });
 
-test('startPaymentWorkers does not start timers in test environment', () => {
+test('[OWASP A05 - Cấu hình môi trường] Worker thanh toán tự tắt timer trong môi trường test', () => {
   const stop = startPaymentWorkers();
   assert.equal(typeof stop, 'function');
   stop();
 });
 
-test('0 VND incoming transfer does not transition CANCELLED or PENDING_PAYMENT orders and cannot be matched via reconcileUnmatched', async () => {
+test('[OWASP A04 - Chống giao dịch 0đ] Giao dịch 0 VNĐ không làm đổi trạng thái đơn hàng và không thể khớp thủ công', async () => {
   const admin = await loginAs({ role: 'admin' });
   const { user } = await loginAs();
   const p = await createProduct({ price: 470_000, stock: 4 });

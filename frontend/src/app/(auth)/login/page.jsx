@@ -3,13 +3,13 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { Eye, EyeOff, AlertCircle, QrCode, Check } from 'lucide-react';
+import { Eye, EyeOff, AlertCircle, QrCode, Check, ShieldCheck, ArrowLeft } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 
 export default function LoginPage() {
   const router = useRouter();
-  const { login } = useAuth();
+  const { login, verifyTwoFactorLogin } = useAuth();
   const toast = useToast();
 
   const [email, setEmail] = useState('');
@@ -20,6 +20,9 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [redirectPath, setRedirectPath] = useState(null);
+  // Trạng thái bước xác thực 2FA khi tài khoản đã bật TOTP
+  const [twoFactorToken, setTwoFactorToken] = useState('');
+  const [otpCode, setOtpCode] = useState('');
 
   useEffect(() => {
     const raw = new URLSearchParams(window.location.search).get('redirect');
@@ -27,6 +30,14 @@ export default function LoginPage() {
       setRedirectPath(raw);
     }
   }, []);
+
+  // Điều hướng sau khi đăng nhập hoàn tất
+  const finishLoginRedirect = (loggedInUser) => {
+    toast.success('Đăng nhập thành công!');
+    const rawRedirect = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('redirect') : null;
+    const safeRedirect = rawRedirect && rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : null;
+    router.push(loggedInUser?.role === 'admin' ? '/admin' : safeRedirect || '/');
+  };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -43,16 +54,49 @@ export default function LoginPage() {
 
     try {
       setLoading(true);
-      const loggedInUser = await login(email.trim(), password, { website_url: honeypot });
-      toast.success('Đăng nhập thành công!');
-      const rawRedirect = typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('redirect') : null;
-      const safeRedirect = rawRedirect && rawRedirect.startsWith('/') && !rawRedirect.startsWith('//') ? rawRedirect : null;
-      router.push(loggedInUser?.role === 'admin' ? '/admin' : safeRedirect || '/');
+      const result = await login(email.trim(), password, { website_url: honeypot });
+      // Chuyển sang bước nhập mã 6 số Google Authenticator nếu tài khoản đã bật 2FA
+      if (result?.requiresTwoFactor && result?.tempToken) {
+        setTwoFactorToken(result.tempToken);
+        setOtpCode('');
+        toast.info('Vui lòng nhập mã 6 số từ Google Authenticator');
+        return;
+      }
+      finishLoginRedirect(result);
     } catch (err) {
       setError(err.message || 'Email hoặc mật khẩu không chính xác');
     } finally {
       setLoading(false);
     }
+  };
+
+  // Xử lý gửi mã 6 số 2FA ở bước đăng nhập thứ hai
+  const handleVerifyTwoFactor = async (e) => {
+    e.preventDefault();
+    setError('');
+
+    const cleanedCode = otpCode.replace(/\s+/g, '');
+    if (!/^\d{6}$/.test(cleanedCode)) {
+      setError('Vui lòng nhập đủ 6 chữ số từ ứng dụng xác thực');
+      return;
+    }
+
+    try {
+      setLoading(true);
+      const loggedInUser = await verifyTwoFactorLogin(twoFactorToken, cleanedCode);
+      finishLoginRedirect(loggedInUser);
+    } catch (err) {
+      setError(err.message || 'Mã xác thực 2FA không đúng hoặc đã hết hạn');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Quay lại bước nhập email và mật khẩu
+  const handleBackToCredentials = () => {
+    setTwoFactorToken('');
+    setOtpCode('');
+    setError('');
   };
 
   return (
@@ -88,8 +132,62 @@ export default function LoginPage() {
             </div>
           )}
 
-          {/* Login Form */}
-          <form onSubmit={handleSubmit} className="space-y-5">
+          {/* Login Form hoặc Form xác thực 2FA bước 2 */}
+          {twoFactorToken ? (
+            <form onSubmit={handleVerifyTwoFactor} className="space-y-5">
+              <div className="p-4 rounded-2xl bg-blue-950/40 border border-blue-800/60 text-xs text-blue-200 flex items-start gap-3">
+                <ShieldCheck className="w-5 h-5 text-blue-400 shrink-0 mt-0.5" />
+                <div>
+                  <p className="font-semibold text-white mb-1">Xác thực 2 bước (2FA)</p>
+                  <p className="text-blue-200/90">
+                    Mở ứng dụng Google Authenticator và nhập mã 6 chữ số cho tài khoản <span className="font-semibold text-white">{email}</span>.
+                  </p>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="login-otp-code" className="block w-fit cursor-pointer text-xs font-medium text-neutral-300 mb-1.5">
+                  Mã xác thực 6 số
+                </label>
+                <input
+                  id="login-otp-code"
+                  name="otpCode"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  maxLength={6}
+                  required
+                  autoFocus
+                  value={otpCode}
+                  onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                  placeholder="000000"
+                  className="w-full px-4 py-3 bg-[#24262b] border border-neutral-700/80 rounded-xl text-center text-lg tracking-[0.4em] font-mono text-white placeholder:text-neutral-500 focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-500/20 transition-colors"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                className="w-full py-3.5 px-4 rounded-xl bg-brand-blue hover:bg-brand-blue-hover text-white text-sm font-bold tracking-wide transition-colors shadow-lg shadow-blue-900/30 disabled:opacity-50 flex items-center justify-center cursor-pointer"
+              >
+                {loading ? (
+                  <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
+                ) : (
+                  'Xác nhận đăng nhập'
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={handleBackToCredentials}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#24262b] hover:bg-[#2c2e34] text-xs font-semibold text-neutral-300 border border-neutral-700/60 flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <ArrowLeft className="w-4 h-4" />
+                Quay lại đăng nhập tài khoản khác
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleSubmit} className="space-y-5">
             {/* Fake Hidden Form Field (Honeypot) to trap automated credential stuffing bots */}
             <div aria-hidden="true" className="absolute -left-[9999px] w-px h-px overflow-hidden opacity-0 pointer-events-none">
               <label htmlFor="login-website-url">Website</label>
@@ -182,6 +280,7 @@ export default function LoginPage() {
               )}
             </button>
           </form>
+          )}
 
           {/* Links: Find ID | Register */}
           <div className="flex items-center justify-center gap-4 text-xs text-neutral-300 mt-6 pt-4 border-t border-neutral-800">

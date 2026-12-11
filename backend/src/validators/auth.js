@@ -13,3 +13,26 @@ export const loginSchema = z.object({
   email,
   password: z.string().min(1, 'Mật khẩu bắt buộc'),
 });
+
+// Kiểm tra định dạng mã OTP 6 chữ số từ ứng dụng xác thực
+const totpCode = z
+  .string()
+  .trim()
+  .regex(/^\d{6}$/, 'Mã xác thực phải gồm đúng 6 chữ số');
+
+// Schema xác nhận bật 2FA sau khi thêm khóa vào ứng dụng xác thực
+export const verifyTwoFactorSetupSchema = z.object({
+  code: totpCode,
+});
+
+// Schema xác thực mã 2FA ở bước đăng nhập thứ hai
+export const verifyTwoFactorLoginSchema = z.object({
+  tempToken: z.string().trim().min(1, 'Phiên xác thực 2FA không hợp lệ'),
+  code: totpCode,
+});
+
+// Schema tắt 2FA yêu cầu đúng mật khẩu và mã OTP hiện tại
+export const disableTwoFactorSchema = z.object({
+  password: z.string().min(1, 'Mật khẩu bắt buộc'),
+  code: totpCode,
+});

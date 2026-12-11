@@ -6,9 +6,13 @@ export async function authenticate(req, res, next) {
   const token = req.cookies?.token;
   if (!token) throw new AppError(401, 'UNAUTHENTICATED', 'Cần đăng nhập');
   let payload;
-  try {
+  try { 
     payload = await verifyToken(token);
   } catch {
+    throw new AppError(401, 'UNAUTHENTICATED', 'Phiên đăng nhập không hợp lệ');
+  }
+  // Chặn dùng token tạm thời của bước 2FA làm phiên đăng nhập chính
+  if (payload.purpose === '2fa') {
     throw new AppError(401, 'UNAUTHENTICATED', 'Phiên đăng nhập không hợp lệ');
   }
   if (!/^[0-9a-f]{24}$/i.test(String(payload.sub || ''))) {

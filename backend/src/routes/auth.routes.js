@@ -7,4 +7,9 @@ router.post('/auth/register', c.register);
 router.post('/auth/login', c.login);
 router.post('/auth/logout', c.logout);
 router.get('/auth/me', authenticate, c.me);
+// Các endpoint quản lý và xác thực 2FA (TOTP)
+router.post('/auth/2fa/setup', authenticate, c.setupTwoFactor);
+router.post('/auth/2fa/verify-setup', authenticate, c.verifyTwoFactorSetup);
+router.post('/auth/2fa/verify-login', c.verifyTwoFactorLogin);
+router.post('/auth/2fa/disable', authenticate, c.disableTwoFactor);
 export default router;

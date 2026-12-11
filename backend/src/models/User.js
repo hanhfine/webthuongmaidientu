@@ -8,6 +8,10 @@ const userSchema = new mongoose.Schema(
     phone: { type: String, trim: true },
     role: { type: String, enum: ['customer', 'admin'], default: 'customer' },
     isActive: { type: Boolean, default: true },
+    // Trạng thái và khóa bí mật xác thực 2 bước (TOTP)
+    twoFactorEnabled: { type: Boolean, default: false },
+    twoFactorSecret: { type: String, default: null },
+    twoFactorTempSecret: { type: String, default: null },
   },
   { timestamps: true },
 );

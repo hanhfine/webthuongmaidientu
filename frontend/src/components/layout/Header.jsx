@@ -13,7 +13,8 @@ import {
   LogOut, 
   Package, 
   LayoutDashboard,
-  ShieldAlert
+  ShieldAlert,
+  ShieldCheck
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useCart } from '@/context/CartContext';
@@ -287,6 +288,15 @@ export default function Header() {
                             Đơn hàng của tôi
                           </Link>
                         )}
+                        {/* Liên kết tới trang cài đặt bảo mật 2FA */}
+                        <Link
+                          href="/security"
+                          onClick={() => setUserDropdownOpen(false)}
+                          className="flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                        >
+                          <ShieldCheck className="w-4 h-4 text-brand-blue" />
+                          Bảo mật 2FA
+                        </Link>
                       </div>
 
                       <div className="border-t border-neutral-100 dark:border-neutral-800 pt-1 mt-1">
@@ -390,6 +400,13 @@ export default function Header() {
                       Đơn hàng của tôi
                     </Link>
                   )}
+                  <Link
+                    href="/security"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="block text-sm font-medium text-brand-blue"
+                  >
+                    Bảo mật 2FA
+                  </Link>
                   <button
                     onClick={async () => {
                       setMobileMenuOpen(false);

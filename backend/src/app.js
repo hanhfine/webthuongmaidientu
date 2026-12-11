@@ -58,6 +58,8 @@ export function createApp({
   const authLimiter = createRateLimiter({ windowMs: 60_000, max: 15, enabled: enableRateLimit });
   app.use('/api/auth/login', authLimiter);
   app.use('/api/auth/register', authLimiter);
+  // Giới hạn tần suất thử mã 2FA khi đăng nhập để chống brute-force
+  app.use('/api/auth/2fa/verify-login', authLimiter);
   app.use('/api/promotions/validate', authLimiter);
 
   // 4. Health & API Routes

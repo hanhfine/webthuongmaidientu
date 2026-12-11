@@ -29,6 +29,17 @@ export function AuthProvider({ children }) {
 
   const login = async (email, password, extra = {}) => {
     const data = await api.post('/api/auth/login', { email, password, ...extra });
+    // Chưa cập nhật phiên người dùng nếu tài khoản yêu cầu xác thực 2FA bước 2
+    if (data?.requiresTwoFactor) {
+      return data;
+    }
+    setUser(data);
+    return data;
+  };
+
+  // Xác thực mã 6 số 2FA ở bước 2 khi đăng nhập
+  const verifyTwoFactorLogin = async (tempToken, code) => {
+    const data = await api.post('/api/auth/2fa/verify-login', { tempToken, code });
     setUser(data);
     return data;
   };
@@ -58,6 +69,7 @@ export function AuthProvider({ children }) {
     isAdmin,
     isCustomer,
     login,
+    verifyTwoFactorLogin,
     register,
     logout,
     refreshUser,

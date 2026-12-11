@@ -11,6 +11,7 @@ import {
   ExternalLink,
   Menu,
   X,
+  ShieldCheck,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 
@@ -104,6 +105,16 @@ export default function AdminHeader({ pendingOrdersCount = 0, onAddProductClick 
             >
               <span>Xem Web</span>
               <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+            </Link>
+
+            {/* Liên kết nhanh tới trang cài đặt 2FA cho tài khoản quản trị */}
+            <Link
+              href="/security"
+              className="relative w-9 h-9 rounded-full text-admin-muted hover:bg-admin-hover hover:text-brand-green transition-colors flex items-center justify-center shrink-0 cursor-pointer"
+              aria-label="Bảo mật 2FA"
+              title="Cài đặt bảo mật 2FA"
+            >
+              <ShieldCheck className="w-4 h-4" />
             </Link>
 
             <Link

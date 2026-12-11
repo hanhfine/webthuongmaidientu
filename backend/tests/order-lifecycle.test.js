@@ -8,7 +8,7 @@ before(setup);
 beforeEach(resetDb);
 after(teardown);
 
-test('customer lists only their own orders and cannot read someone else’s', async () => {
+test('[OWASP A01 - Chống IDOR] Khách chỉ thấy đơn hàng của mình và không thể đọc đơn của khách khác (404)', async () => {
   const a = await loginAs();
   const b = await loginAs();
   const p = await createProduct();
@@ -20,7 +20,7 @@ test('customer lists only their own orders and cannot read someone else’s', as
   assert.equal((await b.agent.get(`/api/orders/${orderA._id}`)).status, 404);
 });
 
-test('cancelling restores stock exactly once and releases the promotion', async () => {
+test('[OWASP A04 - Toàn vẹn nghiệp vụ] Hủy đơn hoàn tồn kho và mã giảm giá đúng 1 lần, chống hủy trùng (409)', async () => {
   const { agent, user } = await loginAs();
   const p = await createProduct({ stock: 5 });
   await createPromotion({ code: 'SALE10' });
@@ -36,7 +36,7 @@ test('cancelling restores stock exactly once and releases the promotion', async 
   assert.equal((await Product.findById(p._id)).stock, 5);
 });
 
-test('a paid order cannot be cancelled; another customer cannot cancel it', async () => {
+test('[OWASP A01/A04 - Chống IDOR & Nghiệp vụ] Khách khác không hủy được đơn của mình; đơn đã thanh toán không được hủy', async () => {
   const a = await loginAs();
   const b = await loginAs();
   const admin = await loginAs({ role: 'admin' });
@@ -49,7 +49,7 @@ test('a paid order cannot be cancelled; another customer cannot cancel it', asyn
   assert.equal(res.body.code, 'CANNOT_CANCEL');
 });
 
-test('admin walks an order through the allowed transitions and sets deliveredAt', async () => {
+test('[OWASP A04 - State Machine] Admin chuyển trạng thái đơn đúng luồng (confirmed → shipping → delivered)', async () => {
   const admin = await loginAs({ role: 'admin' });
   const { user } = await loginAs();
   const p = await createProduct();
@@ -64,7 +64,7 @@ test('admin walks an order through the allowed transitions and sets deliveredAt'
   assert.ok(final.body.items[0].deliveredAt);
 });
 
-test('invalid transitions are rejected', async () => {
+test('[OWASP A04 - State Machine] Từ chối chuyển trạng thái đơn nhảy cóc không hợp lệ (409)', async () => {
   const admin = await loginAs({ role: 'admin' });
   const { user } = await loginAs();
   const order = await placeOrder(user, [[await createProduct(), 1]]);
@@ -73,7 +73,7 @@ test('invalid transitions are rejected', async () => {
   assert.equal(res.body.code, 'INVALID_TRANSITION');
 });
 
-test('a bank order cannot be confirmed before payment is recorded', async () => {
+test('[OWASP A04 - Nghiệp vụ thanh toán] Đơn chuyển khoản không thể xác nhận trước khi ghi nhận thanh toán (409)', async () => {
   const admin = await loginAs({ role: 'admin' });
   const { user } = await loginAs();
   const order = await placeOrder(user, [[await createProduct(), 1]], { paymentMethod: 'bank' });
@@ -85,7 +85,7 @@ test('a bank order cannot be confirmed before payment is recorded', async () => 
   assert.equal((await admin.agent.patch(url).send({ status: 'confirmed' })).status, 200);
 });
 
-test('admin can cancel an unpaid order (stock restored); customers cannot use admin routes', async () => {
+test('[OWASP A01 - Phân quyền Admin] Admin hủy được đơn chưa thanh toán (hoàn kho); khách gọi API admin bị chặn 403', async () => {
   const admin = await loginAs({ role: 'admin' });
   const customer = await loginAs();
   const p = await createProduct({ stock: 4 });
@@ -96,7 +96,7 @@ test('admin can cancel an unpaid order (stock restored); customers cannot use ad
   assert.equal((await customer.agent.get('/api/admin/orders')).status, 403);
 });
 
-test('payment can only be confirmed once and not on cancelled orders', async () => {
+test('[OWASP A04 - Toàn vẹn thanh toán] Chỉ được xác nhận thanh toán 1 lần và không xác nhận trên đơn đã hủy (409)', async () => {
   const admin = await loginAs({ role: 'admin' });
   const { user } = await loginAs();
   const order = await placeOrder(user, [[await createProduct(), 1]]);

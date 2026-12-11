@@ -10,7 +10,7 @@ before(setup);
 beforeEach(resetDb);
 after(teardown);
 
-test('WAF Honeypot: blocks bots that populate hidden fake form fields on register/login/orders', async () => {
+test('[OWASP A04 - WAF Honeypot] Chặn bot tự động điền field ẩn (website_url, hp_company) với mã 403', async () => {
   const regBot = await request(app).post('/api/auth/register').send({
     email: 'bot@spam.local',
     password: 'password123',
@@ -38,7 +38,7 @@ test('WAF Honeypot: blocks bots that populate hidden fake form fields on registe
   assert.equal(humanReg.status, 201);
 });
 
-test('WAF Scanner Tarpit: blocks automated vulnerability scanner User-Agents with 403', async () => {
+test('[OWASP A04/A05 - WAF Scanner Tarpit] Chặn công cụ quét lỗ hổng (sqlmap, Nikto, Nmap) với mã 403', async () => {
   for (const ua of ['sqlmap/1.7.8#stable', 'Mozilla/5.0 (compatible; Nikto/2.1.6)', 'Nmap Scripting Engine']) {
     const res = await request(app).get('/api/products').set('User-Agent', ua);
     assert.equal(res.status, 403);
@@ -52,7 +52,7 @@ test('WAF Scanner Tarpit: blocks automated vulnerability scanner User-Agents wit
   assert.equal(normal.status, 200);
 });
 
-test('WAF DLP (@verifyCC / Luhn): detects valid Visa/Mastercard PANs and ignores invalid/timestamps', async () => {
+test('[OWASP A02 - WAF DLP / Thuật toán Luhn] Phát hiện và chặn lộ số thẻ Visa/Mastercard hợp lệ (403)', async () => {
   assert.equal(isValidLuhn('4532015112830366'), true);
   assert.equal(isValidLuhn('4532015112830367'), false);
   assert.equal(containsValidCreditCard('So the: 4532-0151-1283-0366'), true);
@@ -72,7 +72,7 @@ test('WAF DLP (@verifyCC / Luhn): detects valid Visa/Mastercard PANs and ignores
   assert.equal(leakRes.body.code, 'DLP_LEAKAGE_BLOCKED');
 });
 
-test('WAF Rate Limiter: throttles rapid brute-force attempts on /api/auth/login with 429', async () => {
+test('[OWASP A04/A07 - WAF Rate Limiter] Giới hạn brute-force đăng nhập /api/auth/login trả mã 429', async () => {
   const limitedApp = createApp({ enableRateLimit: true, tarpitMs: 0 });
   let lastRes;
   for (let i = 0; i < 16; i += 1) {

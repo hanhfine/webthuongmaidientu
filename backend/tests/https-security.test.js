@@ -8,7 +8,7 @@ before(setup);
 beforeEach(resetDb);
 after(teardown);
 
-test('sets OWASP security headers on all responses and HSTS when request is HTTPS via proxy', async () => {
+test('[OWASP A02/A05 - HTTPS & Headers] Gắn OWASP Security Headers trên mọi response và HSTS khi chạy HTTPS', async () => {
   const httpRes = await request(app).get('/api/health');
   assert.equal(httpRes.status, 200);
   assert.equal(httpRes.headers['x-content-type-options'], 'nosniff');
@@ -23,7 +23,7 @@ test('sets OWASP security headers on all responses and HSTS when request is HTTP
   assert.match(httpsRes.headers['strict-transport-security'], /max-age=31536000/);
 });
 
-test('sets Secure flag on auth cookie when accessed via HTTPS proxy', async () => {
+test('[OWASP A02/A07 - HTTPS Cookie] Tự động bật cờ Secure & HttpOnly trên cookie phiên khi truy cập HTTPS', async () => {
   const res = await request(app)
     .post('/api/auth/register')
     .set('X-Forwarded-Proto', 'https')
@@ -34,7 +34,7 @@ test('sets Secure flag on auth cookie when accessed via HTTPS proxy', async () =
   assert.match(cookie, /Secure/i);
 });
 
-test('FORCE_HTTPS redirects plain HTTP to HTTPS with 308 except /api/health', async () => {
+test('[OWASP A02 - Force HTTPS] Chuyển hướng HTTP sang HTTPS bằng mã 308 (trừ /api/health)', async () => {
   const forcedApp = createApp({ forceHttps: true });
 
   const health = await request(forcedApp).get('/api/health').set('Host', 'shop.example.com');

@@ -44,3 +44,6 @@ const paymentTransactionSchema = new Schema(
 );
 
 paymentTransactionSchema.index({ orderId: 1, processedAt: -1 });
+
+// Xuất model PaymentTransaction để các service sử dụng
+export const PaymentTransaction = mongoose.model('PaymentTransaction', paymentTransactionSchema);

@@ -8,7 +8,7 @@ before(setup);
 beforeEach(resetDb);
 after(teardown);
 
-test('admin lists users without password hashes and can search', async () => {
+test('[OWASP A01/A02 - Phân quyền & Bảo mật dữ liệu] Admin xem và tìm danh sách user nhưng không lộ passwordHash', async () => {
   const admin = await loginAs({ role: 'admin' });
   await createUser({ email: 'findme@test.local', fullName: 'Tìm Tôi' });
   const res = await admin.agent.get('/api/admin/users?q=findme');
@@ -17,7 +17,7 @@ test('admin lists users without password hashes and can search', async () => {
   assert.equal(res.body.items[0].passwordHash, undefined);
 });
 
-test('admin locks a customer, who can then no longer log in; cannot lock self', async () => {
+test('[OWASP A01 - Phân quyền] Admin khóa tài khoản khách hàng (không đăng nhập được nữa) và không thể tự khóa mình', async () => {
   const admin = await loginAs({ role: 'admin' });
   const { user, email, password } = await createUser();
   const locked = await admin.agent.patch(`/api/admin/users/${user._id}/status`).send({ isActive: false });
@@ -28,7 +28,7 @@ test('admin locks a customer, who can then no longer log in; cannot lock self', 
   assert.equal(self.status, 400);
 });
 
-test('customers cannot reach admin user/stat routes', async () => {
+test('[OWASP A01 - Broken Access Control] Khách hàng bị chặn 403 khi gọi API admin (/users, /stats/revenue)', async () => {
   const { agent } = await loginAs();
   assert.equal((await agent.get('/api/admin/users')).status, 403);
   assert.equal((await agent.get('/api/admin/stats/revenue')).status, 403);
@@ -45,7 +45,7 @@ async function makeOrder(user, { total, shippingFee = 30_000, status, paymentSta
   });
 }
 
-test('revenue counts only delivered AND paid orders, excluding shipping fee', async () => {
+test('[OWASP A04 - Nghiệp vụ thống kê] Doanh thu chỉ tính đơn đã giao (delivered) và đã thanh toán (paid), trừ phí ship', async () => {
   const admin = await loginAs({ role: 'admin' });
   const { user } = await createUser();
   const day = new Date('2026-10-10T05:00:00Z');
@@ -63,7 +63,7 @@ test('revenue counts only delivered AND paid orders, excluding shipping fee', as
   assert.deepEqual(res.body.byDay, [{ date: '2026-10-10', revenue: 1_500_000, orders: 2 }]);
 });
 
-test('a date-only "to" includes that entire day', async () => {
+test('[OWASP A04 - Nghiệp vụ thống kê] Tham số ngày "to" bao gồm trọn cả ngày đó', async () => {
   const admin = await loginAs({ role: 'admin' });
   const { user } = await createUser();
   await makeOrder(user, { total: 130_000, status: 'delivered', paymentStatus: 'paid', deliveredAt: new Date('2026-10-31T12:00:00Z') });
@@ -71,7 +71,7 @@ test('a date-only "to" includes that entire day', async () => {
   assert.equal(res.body.orderCount, 1);
 });
 
-test('date-only bounds are Vietnam-local days (23:59:59.999 in, next 00:00 out)', async () => {
+test('[OWASP A04 - Nghiệp vụ thống kê] Mốc ngày thống kê tính đúng theo múi giờ Việt Nam (+07:00)', async () => {
   const admin = await loginAs({ role: 'admin' });
   const { user } = await createUser();
   await makeOrder(user, { total: 130_000, status: 'delivered', paymentStatus: 'paid', deliveredAt: new Date('2026-10-31T23:59:59.999+07:00') });
@@ -82,7 +82,7 @@ test('date-only bounds are Vietnam-local days (23:59:59.999 in, next 00:00 out)'
   assert.deepEqual(res.body.byDay, [{ date: '2026-10-31', revenue: 100_000, orders: 1 }]);
 });
 
-test('an order delivered 2026-09-30T18:00Z (VN 1 Oct) counts for from=2026-10-01', async () => {
+test('[OWASP A04 - Nghiệp vụ thống kê] Đơn giao 18:00Z ngày 30/09 (01:00 VN ngày 01/10) được tính vào ngày 01/10', async () => {
   const admin = await loginAs({ role: 'admin' });
   const { user } = await createUser();
   await makeOrder(user, { total: 130_000, status: 'delivered', paymentStatus: 'paid', deliveredAt: new Date('2026-09-30T18:00:00Z') });
@@ -91,19 +91,19 @@ test('an order delivered 2026-09-30T18:00Z (VN 1 Oct) counts for from=2026-10-01
   assert.deepEqual(res.body.byDay, [{ date: '2026-10-01', revenue: 100_000, orders: 1 }]);
 });
 
-test('invalid date is rejected with 400', async () => {
+test('[OWASP A03/A04 - Validate đầu vào] Từ chối ngày thống kê không hợp lệ với mã 400', async () => {
   const admin = await loginAs({ role: 'admin' });
   assert.equal((await admin.agent.get('/api/admin/stats/revenue?from=not-a-date')).status, 400);
   assert.equal((await admin.agent.get('/api/admin/stats/revenue?from=2026-02-31&to=2026-03-01')).status, 400);
 });
 
-test('from after to is rejected with 400', async () => {
+test('[OWASP A03/A04 - Validate đầu vào] Từ chối khoảng ngày from > to với mã 400', async () => {
   const admin = await loginAs({ role: 'admin' });
   const res = await admin.agent.get('/api/admin/stats/revenue?from=2026-10-31&to=2026-10-01');
   assert.equal(res.status, 400);
 });
 
-test('self-lock check is not bypassed by an uppercase-hex id', async () => {
+test('[OWASP A01 - Chống bypass] Kiểm tra chống admin tự khóa mình không bị lách bằng ObjectId viết hoa', async () => {
   const admin = await loginAs({ role: 'admin' });
   const res = await admin.agent.patch(`/api/admin/users/${String(admin.user._id).toUpperCase()}/status`).send({ isActive: false });
   assert.equal(res.status, 400);
@@ -111,7 +111,7 @@ test('self-lock check is not bypassed by an uppercase-hex id', async () => {
   assert.equal(res.body.message, 'Không thể thay đổi trạng thái của chính bạn');
 });
 
-test('admin users DTO includes id and createdAt; admin order detail & public config work', async () => {
+test('[OWASP A01 - Phân quyền Admin] Admin xem chi tiết đơn hàng thành công, khách hàng gọi route admin bị chặn 403', async () => {
   const admin = await loginAs({ role: 'admin' });
   const customer = await loginAs({ email: 'dto@test.local' });
   const usersRes = await admin.agent.get('/api/admin/users?q=dto@test.local');

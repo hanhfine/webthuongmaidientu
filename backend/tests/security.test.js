@@ -9,14 +9,14 @@ before(setup);
 beforeEach(resetDb);
 after(teardown);
 
-test('Security Headers: Helmet sets protective HTTP headers on responses', async () => {
+test('[OWASP A05 - Cấu hình bảo mật] Security Headers: Helmet bật đầy đủ HTTP header bảo vệ trên response', async () => {
   const res = await request(app).get('/api/categories');
   assert.equal(res.status, 200);
   assert.equal(res.headers['x-content-type-options'], 'nosniff');
   assert.ok(res.headers['x-frame-options']);
 });
 
-test('Session Cookie Hardening: auth cookie is httpOnly, SameSite=Lax, Path=/', async () => {
+test('[OWASP A02/A07 - Cookie phiên] Cookie đăng nhập đặt HttpOnly, SameSite=Lax, Path=/ chống XSS & CSRF', async () => {
   const u = await createUser();
   const res = await request(app).post('/api/auth/login').send({ email: u.email, password: u.password });
   assert.equal(res.status, 200);
@@ -29,7 +29,7 @@ test('Session Cookie Hardening: auth cookie is httpOnly, SameSite=Lax, Path=/', 
   assert.match(tokenCookie, /Path=\//i, 'Cookie must have Path=/');
 });
 
-test('SQLi Prevention: checkout form rejects SQL injection in fullName', async () => {
+test('[OWASP A03 - SQL Injection] Form đặt hàng chặn payload SQLi trong họ tên (fullName)', async () => {
   const { agent, user } = await loginAs();
   const p = await createProduct({ price: 100_000, stock: 10 });
   await addToCart(user._id, [[p, 1]]);
@@ -48,7 +48,7 @@ test('SQLi Prevention: checkout form rejects SQL injection in fullName', async (
   assert.ok(res.body.fieldErrors.shippingAddress);
 });
 
-test('SQLi Prevention: checkout form rejects SQL injection in phone', async () => {
+test('[OWASP A03 - SQL Injection] Form đặt hàng chặn payload SQLi trong số điện thoại (phone)', async () => {
   const { agent, user } = await loginAs();
   const p = await createProduct({ price: 100_000, stock: 10 });
   await addToCart(user._id, [[p, 1]]);
@@ -67,7 +67,7 @@ test('SQLi Prevention: checkout form rejects SQL injection in phone', async () =
   assert.ok(res.body.fieldErrors.shippingAddress);
 });
 
-test('SQLi Prevention: checkout form rejects SQL injection in promotionCode', async () => {
+test('[OWASP A03 - SQL Injection] Form đặt hàng chặn payload SQLi trong mã giảm giá (promotionCode)', async () => {
   const { agent, user } = await loginAs();
   const p = await createProduct({ price: 100_000, stock: 10 });
   await addToCart(user._id, [[p, 1]]);
@@ -82,7 +82,7 @@ test('SQLi Prevention: checkout form rejects SQL injection in promotionCode', as
   assert.ok(res.body.fieldErrors.promotionCode);
 });
 
-test('SQLi Prevention: checkout voucher validate endpoint rejects SQL injection', async () => {
+test('[OWASP A03 - SQL Injection] API kiểm tra voucher chặn payload SQLi', async () => {
   const { agent } = await loginAs();
   const res = await agent.post('/api/promotions/validate').send({
     code: "WELCOME' OR '1'='1",
@@ -92,7 +92,7 @@ test('SQLi Prevention: checkout voucher validate endpoint rejects SQL injection'
   assert.ok(res.body.fieldErrors.code);
 });
 
-test('XSS Prevention: checkout form rejects HTML/script tags in fullName and address', async () => {
+test('[OWASP A03 - XSS] Form đặt hàng chặn thẻ HTML/script trong họ tên và địa chỉ', async () => {
   const { agent, user } = await loginAs();
   const p = await createProduct({ price: 100_000, stock: 10 });
   await addToCart(user._id, [[p, 1]]);
@@ -122,7 +122,7 @@ test('XSS Prevention: checkout form rejects HTML/script tags in fullName and add
   assert.equal(resAddr.body.code, 'VALIDATION');
 });
 
-test('XSS Prevention: review comments sanitize HTML tags before saving to DB', async () => {
+test('[OWASP A03 - Stored XSS] Bình luận đánh giá lọc sạch thẻ <script> trước khi lưu DB', async () => {
   const { agent, user } = await loginAs();
   const p = await createProduct();
   const order = await placeOrder(user, [[p, 1]]);
@@ -140,7 +140,7 @@ test('XSS Prevention: review comments sanitize HTML tags before saving to DB', a
   assert.ok(!saved.comment.includes('<script>'), 'Script tag must not be stored in DB');
 });
 
-test('NoSQL Injection: strips $ operators from body and query', async () => {
+test('[OWASP A03 - NoSQL Injection] Lọc bỏ toán tử $ ($gt, $ne...) trong body và query', async () => {
   const { agent, user } = await loginAs();
   const p = await createProduct({ price: 100_000, stock: 10 });
   await addToCart(user._id, [[p, 1]]);
@@ -158,7 +158,7 @@ test('NoSQL Injection: strips $ operators from body and query', async () => {
   assert.equal(res.status, 400);
 });
 
-test('Path Traversal & LFI Guard: blocks directory traversal in URLs and queries', async () => {
+test('[OWASP A01/A05 - Path Traversal & LFI] Chặn leo thư mục (../, %2e%2e, /etc/passwd, null-byte)', async () => {
   // Test path traversal attempt on images
   const res1 = await request(app).get('/api/images/../../.env');
   assert.equal(res1.status, 400);
@@ -184,7 +184,7 @@ test('Path Traversal & LFI Guard: blocks directory traversal in URLs and queries
   assert.equal(resSafe.status, 200);
 });
 
-test('Quantity Tampering: cart rejects negative, zero, float, and excessive quantities', async () => {
+test('[OWASP A04 - Thiết kế an toàn] Chống sửa số lượng giỏ hàng (âm, 0, thập phân, vượt quá 99)', async () => {
   const { agent } = await loginAs();
   const p = await createProduct({ stock: 20 });
 
@@ -205,7 +205,7 @@ test('Quantity Tampering: cart rejects negative, zero, float, and excessive quan
   assert.equal(resTooLarge.status, 400);
 });
 
-test('Regression: Express 5 mongoSanitize persists sanitized req.query and allows literal % in JSON body', async () => {
+test('[OWASP A03 - NoSQL Injection] Express 5 mongoSanitize giữ sạch req.query và không chặn nhầm ký tự %', async () => {
   // 1. Literal '%' in review comment must NOT trigger false positive in pathTraversalGuard
   const { agent, user } = await loginAs();
   const p = await createProduct();

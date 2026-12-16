@@ -1,5 +1,4 @@
 import * as service from '../services/orderService.js';
-import { getOrderPaymentStatus } from '../services/paymentService.js';
 
 import { AppError } from '../lib/errors.js';
 import { buildOrderPaymentEventPayload, subscribeOrderPaymentUpdates } from '../lib/paymentEvents.js';
@@ -61,7 +60,7 @@ export async function confirmPayment(req, res) {
 
 // Trả về trạng thái thanh toán của đơn hàng theo quyền người dùng
 export async function paymentStatus(req, res) {
-  const result = await getOrderPaymentStatus(req.params.id, req.user.id, req.user.role);
+  const result = await service.getOrderPaymentStatus(req.params.id, req.user.id, req.user.role);
   res.json(result);
 }
 

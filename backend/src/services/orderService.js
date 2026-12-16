@@ -349,3 +349,28 @@ export async function confirmPayment(id, { actor = 'admin' } = {}) {
   }
   return updated;
 }
+
+// Lấy trạng thái thanh toán của đơn hàng theo quyền người dùng
+export async function getOrderPaymentStatus(orderId, userId, userRole) {
+  // Kiểm tra mã đơn hàng có đúng định dạng ObjectId không
+  if (!mongoose.Types.ObjectId.isValid(orderId)) {
+    throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy đơn hàng');
+  }
+
+  const order = await Order.findById(orderId).select('userId paymentStatus status paidAt');
+  if (!order) {
+    throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy đơn hàng');
+  }
+
+  // Chặn khách hàng xem trạng thái đơn của người khác
+  if (userRole !== 'admin' && order.userId.toString() !== userId) {
+    throw new AppError(403, 'FORBIDDEN', 'Bạn không có quyền xem đơn hàng này');
+  }
+
+  return {
+    orderId: order._id,
+    paymentStatus: order.paymentStatus,
+    status: order.status,
+    paidAt: order.paidAt,
+  };
+}

@@ -1,9 +1,12 @@
 import * as service from '../services/productService.js';
-import { productSchema, productPatchSchema, searchSchema } from '../validators/product.js';
+import { productSchema, productPatchSchema, searchSchema, adminSearchSchema } from '../validators/product.js';
 
 export const list = async (req, res) => res.json(await service.search(searchSchema.parse(req.query)));
-export const listAdmin = async (req, res) =>
-  res.json(await service.search(searchSchema.parse(req.query), { includeInactive: true }));
+// Đọc bộ lọc sản phẩm của quản trị viên.
+export async function listAdmin(req, res) {
+  const query = adminSearchSchema.parse(req.query);
+  res.json(await service.search(query, { includeInactive: true }));
+}
 export const show = async (req, res) => res.json(await service.getById(req.params.id));
 export const brands = async (req, res) => res.json(await service.listBrands());
 export const create = async (req, res) =>

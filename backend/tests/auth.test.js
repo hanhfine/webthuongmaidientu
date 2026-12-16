@@ -1,13 +1,78 @@
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import request from 'supertest';
+import { User } from '../src/models/User.js';
 import { app, setup, resetDb, teardown, createUser, loginAs } from './helpers.js';
 
 before(setup);
 beforeEach(resetDb);
 after(teardown);
 
+// Kiểm tra cập nhật một phần và xóa số trên tài khoản cũ.
+test('Hồ sơ giữ trường không gửi, làm sạch tên và xóa số bằng null', async () => {
+  const { agent, user } = await loginAs();
+  const path = '/api/auth/me';
+  await User.updateOne({ _id: user._id }, { phone: 'legacy' });
+  const name = await agent.patch(path).send({ fullName: ' <b>Nguyễn Hà</b> ' }).expect(200);
+  assert.equal(name.body.phone, 'legacy');
+  assert.equal(name.body.fullName, 'Nguyễn Hà');
+  const phone = await agent.patch(path).send({ phone: ' +84901234567 ' }).expect(200);
+  assert.equal(phone.body.phone, '+84901234567');
+  assert.equal(phone.body.fullName, name.body.fullName);
+  const both = await agent.patch(path).send({ fullName: 'Hà An', phone: '0901234567' }).expect(200);
+  assert.equal(both.body.fullName, 'Hà An');
+  assert.equal(both.body.phone, '0901234567');
+  assert.deepEqual((await agent.get(path)).body, both.body);
+  const cleared = await agent.patch(path).send({ phone: null }).expect(200);
+  assert.equal(cleared.body.phone, undefined);
+  assert.deepEqual((await agent.get(path)).body, cleared.body);
+  assert.equal(cleared.body.passwordHash, undefined);
+  assert.equal(cleared.body.twoFactorSecret, undefined);
+  assert.equal((await User.findById(user._id)).phone, undefined);
+
+  // Kiểm tra đầu số 84 và đổi tên cùng lúc với xóa số.
+  const international = await agent.patch(path).send({ phone: '84901234567' }).expect(200);
+  assert.equal(international.body.phone, '84901234567');
+  const updated = await agent.patch(path).send({ fullName: 'Hà Mai', phone: null }).expect(200);
+  assert.equal(updated.body.fullName, 'Hà Mai');
+  assert.equal(updated.body.phone, undefined);
+  assert.deepEqual((await agent.get(path).expect(200)).body, updated.body);
+});
+
+// Kiểm tra giới hạn quyền ghi và dữ liệu không hợp lệ.
+test('Hồ sơ từ chối trường ngoài danh sách, tên rỗng và số sai', async () => {
+  const path = '/api/auth/me';
+  await request(app).patch(path).send({ fullName: 'An' }).expect(401);
+  const { agent, user } = await loginAs();
+  for (const data of [{}, { fullName: '<i></i>' }, { phone: '' }, { phone: '123' }]) {
+    await agent.patch(path).send(data).expect(400);
+  }
+  for (const field of ['userId', 'role', 'email', 'isActive', 'passwordHash', 'twoFactorEnabled']) {
+    await agent.patch(path).send({ fullName: 'An', [field]: 'other' }).expect(400);
+  }
+  const stored = await User.findById(user._id);
+  assert.equal(stored.fullName, user.fullName);
+  assert.equal(stored.role, user.role);
+  assert.equal(stored.passwordHash, user.passwordHash);
+  assert.equal(stored.twoFactorEnabled, false);
+});
+
 const valid = { email: 'An@Example.com', password: 'password123', fullName: 'Nguyễn An' };
+
+// Kiểm tra giới hạn tên sau khi bỏ thẻ HTML ở cả hai API.
+test('Đăng ký và cập nhật hồ sơ nhận tên 100 ký tự, từ chối 101 ký tự', async () => {
+  const agent = request.agent(app);
+  const fullName = 'A'.repeat(100);
+  const tooLong = fullName + 'B';
+  await agent.post('/api/auth/register').send({ ...valid, fullName: tooLong }).expect(400);
+  const registered = await agent.post('/api/auth/register')
+    .send({ ...valid, fullName: '<b>' + fullName + '</b>' }).expect(201);
+  assert.equal(registered.body.fullName, fullName);
+  const newName = 'B'.repeat(100);
+  const updated = await agent.patch('/api/auth/me').send({ fullName: newName }).expect(200);
+  assert.equal(updated.body.fullName, newName);
+  await agent.patch('/api/auth/me').send({ fullName: tooLong }).expect(400);
+});
 
 test('[OWASP A02/A07 - Xác thực] Đăng ký tạo tài khoản customer, đặt cookie HttpOnly và không lộ passwordHash', async () => {
   const agent = request.agent(app);

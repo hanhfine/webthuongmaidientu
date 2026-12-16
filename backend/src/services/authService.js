@@ -42,6 +42,27 @@ export async function login({ email, password }) {
   return { requiresTwoFactor: false, user: toDTO(user), token: await signToken(user) };
 }
 
+// Cập nhật từng trường được gửi của tài khoản hiện tại.
+export async function updateProfile(userId, { fullName, phone }) {
+  const fields = {};
+  if (fullName !== undefined) fields.fullName = fullName;
+  if (typeof phone === 'string') fields.phone = phone;
+
+  // Xóa số chỉ khi có yêu cầu rõ ràng.
+  const update = {};
+  if (Object.keys(fields).length) update.$set = fields;
+  if (phone === null) update.$unset = { phone: 1 };
+
+  // Trả về hồ sơ ngay sau thay đổi.
+  const user = await User.findOneAndUpdate(
+    { _id: userId, isActive: true },
+    update,
+    { returnDocument: 'after', runValidators: true },
+  );
+  if (!user) throw new AppError(401, 'UNAUTHENTICATED', 'Phiên đăng nhập không hợp lệ');
+  return toDTO(user);
+}
+
 export async function getById(id) {
   const user = await User.findById(id);
   if (!user) throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy người dùng');

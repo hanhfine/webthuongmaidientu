@@ -7,6 +7,8 @@ router.post('/auth/register', c.register);
 router.post('/auth/login', c.login);
 router.post('/auth/logout', c.logout);
 router.get('/auth/me', authenticate, c.me);
+// Chỉ cập nhật hồ sơ của phiên đã xác thực.
+router.patch('/auth/me', authenticate, c.updateProfile);
 // Các endpoint quản lý và xác thực 2FA (TOTP)
 router.post('/auth/2fa/setup', authenticate, c.setupTwoFactor);
 router.post('/auth/2fa/verify-setup', authenticate, c.verifyTwoFactorSetup);

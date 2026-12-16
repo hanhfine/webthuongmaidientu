@@ -6,6 +6,7 @@ import {
   confirmOrderPaymentSchema,
   createOrderSchema,
   orderPageSchema,
+  adminOrderPageSchema,
   updateOrderStatusSchema,
 } from '../validators/order.js';
 
@@ -42,9 +43,11 @@ export async function cancelMine(req, res) {
   res.json(service.toResult(order, payment));
 }
 
-export const listAll = async (req, res) =>
-
-  res.json(await service.listAll(orderPageSchema.parse(req.query)));
+// Đọc bộ lọc riêng của danh sách đơn quản trị.
+export async function listAll(req, res) {
+  const query = adminOrderPageSchema.parse(req.query);
+  res.json(await service.listAll(query));
+}
 
 export async function updateStatus(req, res) {
   const { status } = updateOrderStatusSchema.parse(req.body);

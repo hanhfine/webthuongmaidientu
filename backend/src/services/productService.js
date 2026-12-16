@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Product } from '../models/Product.js';
 import { Category } from '../models/Category.js';
 import { Image } from '../models/Image.js';
+import { LOW_STOCK_THRESHOLD } from '../lib/stock.js';
 import { AppError } from '../lib/errors.js';
 import { slugify } from '../lib/slugify.js';
 import { toObjectId } from '../lib/ids.js';
@@ -19,7 +20,15 @@ const SORTS = {
 export async function search(query, { includeInactive = false } = {}) {
   const { q, category, brand, minPrice, maxPrice, sort, page, pageSize } = query;
   const filter = {};
-  if (!includeInactive) filter.isActive = true;
+  // Chỉ quản trị viên được lọc trạng thái và tồn kho khả dụng.
+  if (!includeInactive) {
+    filter.isActive = true;
+  } else {
+    if (query.status) filter.isActive = query.status === 'active';
+    if (query.stockStatus === 'in') filter.stock = { $gt: LOW_STOCK_THRESHOLD };
+    if (query.stockStatus === 'low') filter.stock = { $gte: 1, $lte: LOW_STOCK_THRESHOLD };
+    if (query.stockStatus === 'out') filter.stock = 0;
+  }
   if (q) {
     const re = new RegExp(escapeRegex(q), 'i');
     filter.$or = [{ name: re }, { brand: re }];

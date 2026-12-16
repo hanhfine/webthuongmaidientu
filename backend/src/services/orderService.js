@@ -232,7 +232,24 @@ async function page(filter, { page: pageNo = 1, pageSize = 10 } = {}) {
 }
 
 export const listMine = (userId, opts) => page({ userId }, opts);
-export const listAll = ({ status, ...opts } = {}) => page(status ? { status } : {}, opts);
+
+// Áp dụng cùng bộ lọc cho tổng số đơn và trang kết quả.
+export function listAll({ status, q, ...opts } = {}) {
+  const filter = {};
+  if (status) filter.status = status;
+
+  // Tìm chuỗi con theo nghĩa đen trong mã đơn hoặc thông tin người nhận.
+  if (q) {
+    const escaped = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = new RegExp(escaped, 'i');
+    filter.$or = [
+      { orderCode: pattern },
+      { 'shippingAddress.fullName': pattern },
+      { 'shippingAddress.phone': pattern },
+    ];
+  }
+  return page(filter, opts);
+}
 
 export async function getMine(userId, id) {
   const order = await Order.findOne({ _id: toObjectId(id), userId }).lean();

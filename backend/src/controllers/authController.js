@@ -1,6 +1,7 @@
 import * as authService from '../services/authService.js';
 import {
   registerSchema,
+  profileSchema,
   loginSchema,
   verifyTwoFactorSetupSchema,
   verifyTwoFactorLoginSchema,
@@ -35,6 +36,12 @@ export async function login(req, res) {
 
 export function logout(req, res) {
   res.clearCookie('token', { ...cookieOptionsFor(req), maxAge: undefined }).status(204).end();
+}
+
+// Kiểm tra các trường hồ sơ được phép cập nhật.
+export async function updateProfile(req, res) {
+  const changes = profileSchema.parse(req.body);
+  res.json(await authService.updateProfile(req.user.id, changes));
 }
 
 export async function me(req, res) {

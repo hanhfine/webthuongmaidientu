@@ -45,3 +45,9 @@ export const searchSchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   pageSize: z.coerce.number().int().min(1).max(50).default(12),
 });
+
+// Mở rộng bộ lọc chỉ dành cho quản trị viên.
+export const adminSearchSchema = searchSchema.extend({
+  status: z.enum(['active', 'inactive']).optional(),
+  stockStatus: z.enum(['in', 'low', 'out']).optional(),
+});

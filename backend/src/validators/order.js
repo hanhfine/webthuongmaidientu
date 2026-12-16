@@ -64,6 +64,11 @@ export const orderPageSchema = z.object({
   status: orderStatusSchema.optional(),
 });
 
+// Giới hạn tìm kiếm tự do ở danh sách đơn của quản trị viên.
+export const adminOrderPageSchema = orderPageSchema.extend({
+  q: z.string().trim().max(100).optional(),
+});
+
 export const updateOrderStatusSchema = z.object({
   status: orderStatusSchema,
 });

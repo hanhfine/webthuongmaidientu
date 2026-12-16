@@ -7,9 +7,21 @@ export const registerSchema = z.object({
   email,
   password: z.string().min(8, 'Mật khẩu tối thiểu 8 ký tự'),
   // Kiểm tra nội dung còn lại sau khi loại thẻ HTML.
-  fullName: z.string().transform(sanitizeText).pipe(z.string().min(1, 'Họ tên bắt buộc')),
+  fullName: z.string().transform(sanitizeText)
+    .pipe(z.string().min(1, 'Họ tên bắt buộc').max(100, 'Họ tên tối đa 100 ký tự')),
   phone: z.string().trim().optional(),
 });
+
+// Chỉ nhận tên hoặc số điện thoại, null yêu cầu xóa số.
+export const profileSchema = z.object({
+  fullName: registerSchema.shape.fullName.optional(),
+  phone: z.string().transform(sanitizeText)
+    .pipe(z.string().regex(/^(?:0|\+?84)[0-9]{9}$/, 'Số điện thoại không hợp lệ'))
+    .nullable().optional(),
+}).strict().refine(
+  data => data.fullName !== undefined || data.phone !== undefined,
+  'Cần cập nhật ít nhất một trường',
+);
 
 export const loginSchema = z.object({
   email,

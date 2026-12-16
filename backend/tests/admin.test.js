@@ -3,10 +3,123 @@ import assert from 'node:assert/strict';
 import request from 'supertest';
 import { app, setup, resetDb, teardown, loginAs, createUser, createProduct, placeOrder } from './helpers.js';
 import { Order } from '../src/models/Order.js';
+import { Product } from '../src/models/Product.js';
 
 before(setup);
 beforeEach(resetDb);
 after(teardown);
+
+// Kiểm tra quyền và số liệu khi chưa có sản phẩm hoặc đơn.
+test('Chỉ admin được xem tổng quan, nhóm trống trả số không', async () => {
+  const { agent } = await loginAs({ role: 'admin' });
+  const customer = await loginAs();
+  const path = '/api/admin/stats/overview';
+  for (const endpoint of [path, '/api/admin/products', '/api/admin/orders']) {
+    await request(app).get(endpoint).expect(401);
+    await customer.agent.get(endpoint).expect(403);
+  }
+  const result = await agent.get(path).expect(200);
+  assert.deepEqual(result.body, {
+    products: { active: 0, availableStock: 0, lowStock: 0, outOfStock: 0 },
+    users: { total: 2 },
+    orders: { pending: 0, confirmed: 0, shipping: 0, delivered: 0, cancelled: 0 },
+    topProducts: [],
+  });
+});
+
+// Đối chiếu số liệu toàn kho và xếp hạng theo đơn đã giao, đã trả tiền.
+test('Tổng quan tính toàn bộ kho active và nhóm sản phẩm theo mã dù đổi tên', async () => {
+  const { agent } = await loginAs({ role: 'admin' });
+  const { user } = await createUser({ isActive: false });
+  const hidden = await createProduct({ stock: 1, isActive: false });
+  const rows = Array.from({ length: 51 }, (_, index) => ({
+    categoryId: hidden.categoryId, name: 'Máy ' + index, slug: 'may-' + index,
+    price: 100, brand: 'A', stock: index, reservedStock: 1,
+  }));
+  const products = await Product.insertMany(rows);
+
+  // Tạo đơn có nhiều sản phẩm đồng hạng và một sản phẩm đổi tên.
+  const items = products.slice(0, 6).map(p => ({
+    productId: p._id, name: p.name, quantity: 2, price: 100,
+  }));
+  const paid = { total: 50000, status: 'delivered', paymentStatus: 'paid' };
+  const first = await makeOrder(user, paid);
+  await Order.updateOne({ _id: first._id }, { items });
+  const second = await makeOrder(user, paid);
+  await Order.updateOne({ _id: second._id }, { items: [{ ...items[5], name: 'Tên mới', quantity: 1 }] });
+  for (const changes of [{ status: 'shipping' }, { paymentStatus: 'unpaid' }]) {
+    const ignored = await makeOrder(user, { ...paid, ...changes });
+    await Order.updateOne({ _id: ignored._id }, { items: [{ ...items[0], quantity: 100 }] });
+  }
+
+  // Mô phỏng đơn cũ có trạng thái ngoài danh sách.
+  await Order.collection.insertOne({ status: 'legacy' });
+
+  // Đối chiếu biên tồn kho và thứ tự sản phẩm.
+  const { body } = await agent.get('/api/admin/stats/overview').expect(200);
+  assert.deepEqual(body.products, { active: 51, availableStock: 1275, lowStock: 5, outOfStock: 1 });
+  const low = await agent.get('/api/admin/products?status=active&stockStatus=low').expect(200);
+  assert.equal(body.products.lowStock, low.body.total);
+  assert.equal(body.users.total, 2);
+  assert.deepEqual(body.orders, { pending: 0, confirmed: 0, shipping: 1, delivered: 3, cancelled: 0 });
+  assert.deepEqual(body.topProducts[0], { productId: String(items[5].productId), name: 'Tên mới', quantitySold: 3 });
+  assert.deepEqual(body.topProducts.slice(1).map(p => p.productId), items.slice(0, 4).map(p => String(p.productId)));
+});
+
+// Kiểm tra các biên tồn kho và quyền xem sản phẩm ẩn.
+test('Admin lọc tồn kho trước phân trang, khách chỉ thấy sản phẩm đang bán', async () => {
+  const { agent } = await loginAs({ role: 'admin' });
+  const path = '/api/admin/products';
+  for (const stock of [0, 1, 5, 6]) {
+    await createProduct({ stock, reservedStock: 2 });
+  }
+  const hidden = await createProduct({ isActive: false, stock: 5 });
+  const low = await agent.get(path).query({ status: 'active', stockStatus: 'low', q: 'apple', pageSize: 1, page: 2 }).expect(200);
+  assert.equal(low.body.total, 2);
+  assert.equal(low.body.items.length, 1);
+  const inactive = await agent.get(path).query({ status: 'inactive', stockStatus: 'low' }).expect(200);
+  assert.deepEqual(inactive.body.items.map(item => item._id), [String(hidden._id)]);
+  for (const [stockStatus, stock] of [['in', 6], ['out', 0]]) {
+    const result = await agent.get(path).query({ stockStatus }).expect(200);
+    assert.deepEqual(result.body.items.map(item => item.stock), [stock]);
+  }
+  await agent.get(path).query({ status: 'bad' }).expect(400);
+  await agent.get(path).query({ stockStatus: 'bad' }).expect(400);
+  const visible = await request(app).get('/api/products?status=inactive').expect(200);
+  assert.equal(visible.body.total, 4);
+  assert.ok(visible.body.items.every(item => item.isActive));
+});
+
+// Kiểm tra lọc toàn bộ đơn trước khi giới hạn số dòng trả về.
+test('Admin tìm mã đơn, tên và điện thoại theo chuỗi con kết hợp trạng thái', async () => {
+  const { agent } = await loginAs({ role: 'admin' });
+  const { user } = await createUser();
+  const path = '/api/admin/orders';
+  const order = await makeOrder(user, { total: 50000, status: 'pending', paymentStatus: 'unpaid' });
+  await Order.updateOne({ _id: order._id }, {
+    orderCode: 'DH.123+',
+    'shippingAddress.fullName': 'Nguyễn Hà',
+    'shippingAddress.phone': '0901234567',
+  });
+  await makeOrder(user, { total: 60000, status: 'confirmed', paymentStatus: 'paid' });
+
+  // Bản ghi cũ hơn vẫn tìm thấy dù chỉ lấy một dòng.
+  for (const q of [' dh.123+ ', 'UYỄN H', '0901']) {
+    const result = await agent.get(path).query({ q, pageSize: 1 }).expect(200);
+    assert.equal(result.body.total, 1);
+    assert.equal(result.body.items[0]._id, String(order._id));
+  }
+  // Đối chiếu cả hai trường hợp khi kết hợp từ khóa với trạng thái.
+  const matched = await agent.get(path).query({ q: '0901', status: 'pending' }).expect(200);
+  assert.equal(matched.body.total, 1);
+  assert.equal(matched.body.items[0]._id, String(order._id));
+  const filtered = await agent.get(path).query({ q: '0901', status: 'confirmed' }).expect(200);
+  assert.equal(filtered.body.total, 0);
+  assert.deepEqual(filtered.body.items, []);
+  assert.equal((await agent.get(path).query({ q: '.*' })).body.total, 0);
+  assert.equal((await agent.get(path).query({ q: '  ', pageSize: 1 })).body.total, 2);
+  await agent.get(path).query({ q: 'a'.repeat(101) }).expect(400);
+});
 
 test('[OWASP A01/A02 - Phân quyền & Bảo mật dữ liệu] Admin xem và tìm danh sách user nhưng không lộ passwordHash', async () => {
   const admin = await loginAs({ role: 'admin' });

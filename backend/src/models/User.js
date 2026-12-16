@@ -4,6 +4,8 @@ const userSchema = new mongoose.Schema(
   {
     email: { type: String, required: true, unique: true, lowercase: true, trim: true },
     passwordHash: { type: String, required: true },
+    // Tăng phiên bản để thu hồi các phiên cũ khi đổi mật khẩu.
+    tokenVersion: { type: Number, default: 0, min: 0, required: true, validate: Number.isSafeInteger },
     fullName: { type: String, required: true, trim: true },
     phone: { type: String, trim: true },
     role: { type: String, enum: ['customer', 'admin'], default: 'customer' },

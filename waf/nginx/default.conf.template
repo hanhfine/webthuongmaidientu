@@ -32,7 +32,7 @@ server {
     }
 
     # Strict rate-limit + tarpit delay (no nodelay -> intentionally slows brute-force bots)
-    location ~ ^/api/auth/(login|register)$ {
+    location ~* ^/api/auth/(login|register|2fa/verify-login)/?$ {
         limit_req zone=auth_tarpit burst=5;
         limit_req_status 429;
         proxy_pass ${BACKEND_ORIGIN};
@@ -45,7 +45,7 @@ server {
     }
 
     # Rate-limit + tarpit delay on promotion brute-force endpoint
-    location = /api/promotions/validate {
+    location ~* ^/api/promotions/validate/?$ {
         limit_req zone=promo_tarpit burst=4;
         limit_req_status 429;
         proxy_pass ${BACKEND_ORIGIN};

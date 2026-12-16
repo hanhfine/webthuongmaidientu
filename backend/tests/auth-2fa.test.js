@@ -3,13 +3,23 @@ import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import request from 'supertest';
 import { app, setup, resetDb, teardown, loginAs } from './helpers.js';
-import { generateTotpCode } from '../src/lib/totp.js';
+import { User } from '../src/models/User.js';
+import { generateTotpCode, verifyTotpCode } from '../src/lib/totp.js';
+
+// Chọn mã sai chắc chắn nằm ngoài ba bước được chấp nhận.
+function invalidCode(secret) {
+  for (const code of ['000000', '111111', '222222', '333333']) {
+    if (verifyTotpCode(secret, code) === null) return code;
+  }
+}
 
 before(setup);
 beforeEach(resetDb);
 after(teardown);
 
-test('[OWASP A07 - 2FA] Thiết lập, kích hoạt 2FA, đăng nhập 2 bước và không lộ secret', async () => {
+test('[OWASP A07 - 2FA] Thiết lập, kích hoạt 2FA, đăng nhập 2 bước và không lộ secret', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const password = 'password123';
   const { agent, user } = await loginAs({ password });
   const email = user.email;
@@ -21,7 +31,7 @@ test('[OWASP A07 - 2FA] Thiết lập, kích hoạt 2FA, đăng nhập 2 bước
   assert.match(setupRes.body.otpauthUrl, /^otpauth:\/\/totp\//);
 
   // Từ chối kích hoạt khi nhập mã sai
-  const badVerify = await agent.post('/api/auth/2fa/verify-setup').send({ code: '000000' });
+  const badVerify = await agent.post('/api/auth/2fa/verify-setup').send({ code: invalidCode(setupRes.body.secret) });
   assert.equal(badVerify.status, 400);
   assert.equal(badVerify.body.code, 'INVALID_TWO_FACTOR_CODE');
 
@@ -50,16 +60,22 @@ test('[OWASP A07 - 2FA] Thiết lập, kích hoạt 2FA, đăng nhập 2 bước
   // Từ chối mã OTP sai ở bước đăng nhập thứ hai
   const badStep2 = await loginAgent
     .post('/api/auth/2fa/verify-login')
-    .send({ tempToken: step1.body.tempToken, code: '000000' });
+    .send({ tempToken: step1.body.tempToken, code: invalidCode(setupRes.body.secret) });
   assert.equal(badStep2.status, 401);
   assert.equal(badStep2.body.code, 'INVALID_TWO_FACTOR_CODE');
 
   // Hoàn tất đăng nhập bước 2 với mã TOTP đúng và cấp cookie HttpOnly
+  // Mã kích hoạt không thể dùng để đăng nhập.
+  const replay = await loginAgent.post('/api/auth/2fa/verify-login')
+    .send({ tempToken: step1.body.tempToken, code: validCode }).expect(401);
+  assert.equal(replay.headers['set-cookie'], undefined);
+  now += 30_000;
   const step2Code = generateTotpCode(setupRes.body.secret);
   const step2 = await loginAgent
     .post('/api/auth/2fa/verify-login')
     .send({ tempToken: step1.body.tempToken, code: step2Code });
   assert.equal(step2.status, 200);
+  assert.equal(step2.body.twoFactorLastStep, undefined);
   assert.equal(step2.body.email, email);
   assert.equal(step2.body.twoFactorEnabled, true);
   assert.match(step2.headers['set-cookie'][0], /token=.*HttpOnly/i);
@@ -69,7 +85,9 @@ test('[OWASP A07 - 2FA] Thiết lập, kích hoạt 2FA, đăng nhập 2 bước
   assert.equal(meRes.body.twoFactorEnabled, true);
 });
 
-test('[OWASP A07 - 2FA] Tắt 2FA yêu cầu đúng mật khẩu và mã OTP hiện tại', async () => {
+test('[OWASP A07 - 2FA] Tắt 2FA yêu cầu đúng mật khẩu và mã OTP hiện tại', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   const password = 'password123';
   const { agent, user } = await loginAs({ password });
   const email = user.email;
@@ -77,6 +95,10 @@ test('[OWASP A07 - 2FA] Tắt 2FA yêu cầu đúng mật khẩu và mã OTP hi�
   const setupRes = await agent.post('/api/auth/2fa/setup');
   const secret = setupRes.body.secret;
   await agent.post('/api/auth/2fa/verify-setup').send({ code: generateTotpCode(secret) }).expect(200);
+
+  // Mã kích hoạt không thể dùng lại để tắt 2FA.
+  await agent.post('/api/auth/2fa/disable').send({ password, code: generateTotpCode(secret) }).expect(400);
+  now += 30_000;
 
   // Sai mật khẩu bị từ chối
   const badPass = await agent
@@ -90,10 +112,52 @@ test('[OWASP A07 - 2FA] Tắt 2FA yêu cầu đúng mật khẩu và mã OTP hi�
     .send({ password, code: generateTotpCode(secret) });
   assert.equal(disableRes.status, 200);
   assert.equal(disableRes.body.twoFactorEnabled, false);
+  assert.equal((await User.findById(user._id)).twoFactorLastStep, Math.floor(now / 30_000));
 
   // Sau khi tắt 2FA, đăng nhập trở lại bình thường 1 bước
   const normalLogin = await request(app).post('/api/auth/login').send({ email, password });
   assert.equal(normalLogin.status, 200);
   assert.equal(normalLogin.body.requiresTwoFactor, undefined);
   assert.match(normalLogin.headers['set-cookie'][0], /token=.*HttpOnly/i);
+
+  // Bật lại ngay bằng khóa mới và kiểm tra bước vừa dùng.
+  const next = await agent.post('/api/auth/2fa/setup').expect(200);
+  const code = generateTotpCode(next.body.secret);
+  await agent.post('/api/auth/2fa/verify-setup').send({ code }).expect(200);
+  await agent.post('/api/auth/2fa/disable').send({ password, code }).expect(400);
+});
+
+// Kiểm tra cạnh tranh khi kích hoạt và khi đăng nhập.
+test('Mỗi bước TOTP chỉ cho một yêu cầu thành công', async (t) => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const password = 'password123';
+  const { user, agent } = await loginAs({ password });
+  const setup = await agent.post('/api/auth/2fa/setup').expect(200);
+  const secret = setup.body.secret;
+  const code = generateTotpCode(secret, now - 30_000);
+  const setupPath = '/api/auth/2fa/verify-setup';
+  const activated = await Promise.all([agent.post(setupPath).send({ code }), agent.post(setupPath).send({ code })]);
+  assert.deepEqual(activated.map(res => res.status).sort(), [200, 400]);
+  assert.equal((await User.findById(user._id)).twoFactorLastStep, Math.floor(now / 30_000) - 1);
+
+  // Mô phỏng tài khoản cũ chưa có trường lưu bước.
+  await User.updateOne({ _id: user._id }, { $unset: { twoFactorLastStep: 1 } });
+  const login = await request(app).post('/api/auth/login').send({ email: user.email, password }).expect(200);
+  const tempToken = login.body.tempToken;
+  const path = '/api/auth/2fa/verify-login';
+  const next = { tempToken, code: generateTotpCode(secret, now + 30_000) };
+  const responses = await Promise.all([request(app).post(path).send(next), request(app).post(path).send(next)]);
+  assert.deepEqual(responses.map(res => res.status).sort(), [200, 401]);
+  assert.equal(responses.filter(res => res.headers['set-cookie']).length, 1);
+
+  // Bước cũ hơn và mã ngoài cửa sổ đều bị từ chối.
+  await request(app).post(path).send({ tempToken, code: generateTotpCode(secret, now) }).expect(401);
+  await request(app).post(path).send({ tempToken, code: generateTotpCode(secret, now + 60_000) }).expect(401);
+  assert.equal((await User.findById(user._id)).twoFactorLastStep, Math.floor(now / 30_000) + 1);
+
+  // Khóa tài khoản sau bước mật khẩu phải ngăn cấp phiên.
+  await User.updateOne({ _id: user._id }, { isActive: false });
+  const locked = await request(app).post(path).send(next).expect(403);
+  assert.equal(locked.headers['set-cookie'], undefined);
 });

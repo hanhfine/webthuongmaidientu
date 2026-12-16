@@ -3,7 +3,6 @@
  */
 
 const HTML_TAG_REGEX = /<[^>]*>/g;
-const DANGEROUS_PROTOCOLS = /^(javascript|data|vbscript):/i;
 
 export function escapeHtml(str) {
   if (typeof str !== 'string') return str;
@@ -25,8 +24,20 @@ export function sanitizeText(str) {
   return stripHtml(str);
 }
 
+// Chỉ nhận ảnh nội bộ có ObjectId hoặc URL HTTP(S) tuyệt đối.
 export function isSafeUrl(url) {
   if (typeof url !== 'string') return false;
   const trimmed = url.trim();
-  return !DANGEROUS_PROTOCOLS.test(trimmed);
+  if (/^\/api\/images\/[0-9a-fA-F]{24}$/.test(trimmed)) return true;
+  if (!/^https?:\/\/[^/\s\\]/i.test(trimmed) || /[\\\x00-\x1f\x7f]/.test(trimmed)) return false;
+
+  // Xác nhận địa chỉ có máy chủ hợp lệ.
+  try {
+    const parsed = new URL(trimmed);
+    // Không chấp nhận thông tin đăng nhập trong địa chỉ ảnh.
+    if (parsed.username || parsed.password) return false;
+    return parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
 }

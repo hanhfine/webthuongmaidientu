@@ -4,7 +4,7 @@ import request from 'supertest';
 import { app, setup, resetDb, teardown, loginAs, createProduct, placeOrder } from './helpers.js';
 import { createApp } from '../src/app.js';
 import { Order } from '../src/models/Order.js';
-import { isValidLuhn, containsValidCreditCard } from '../src/middleware/wafDefense.js';
+import { createRateLimiter, isValidLuhn, containsValidCreditCard } from '../src/middleware/wafDefense.js';
 
 before(setup);
 beforeEach(resetDb);
@@ -83,4 +83,55 @@ test('[OWASP A04/A07 - WAF Rate Limiter] Giới hạn brute-force đăng nhập 
   assert.equal(lastRes.status, 429);
   assert.equal(lastRes.body.code, 'TOO_MANY_REQUESTS');
   assert.ok(lastRes.headers['retry-after']);
+
+  // Đường dẫn tương đương dùng cùng hạn mức, các endpoint khác độc lập.
+  await request(limitedApp).post('/api/auth/LOGIN/?view=1').send({}).expect(429);
+  for (const path of ['/api/auth/register', '/api/auth/2fa/verify-login', '/api/promotions/validate']) {
+    const response = await request(limitedApp).post(path).send({});
+    assert.ok([400, 401].includes(response.status));
+  }
+});
+
+// Kiểm tra cấu hình ngay khi tạo limiter.
+test('Limiter từ chối maxKeys không phải số nguyên dương an toàn', () => {
+  for (const maxKeys of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, '10', null]) {
+    assert.throws(() => createRateLimiter({ maxKeys }), RangeError);
+  }
+});
+
+// Kiểm tra middleware gắn trực tiếp ở đường dẫn gốc.
+test('Limiter dùng chung bộ đếm khi baseUrl thiếu hoặc rỗng', () => {
+  const limiter = createRateLimiter({ max: 1 });
+  const req = { ip: 'A', path: '/api/auth/login' };
+  const res = new Map();
+  res.setHeader = res.set;
+  assert.equal(limiter(req, res, error => error), undefined);
+  const blocked = limiter({ ...req, baseUrl: '' }, res, error => error);
+  assert.equal(blocked.code, 'TOO_MANY_REQUESTS');
+});
+
+// Kiểm tra sức chứa, IP độc lập và thu hồi khóa không truy cập lại.
+test('Limiter giữ khóa còn hạn, nhận khóa mới ngay khi có chỗ', () => {
+  let now = 0;
+  const limiter = createRateLimiter({ max: 2, windowMs: 3000, maxKeys: 2, nowFn: () => now });
+
+  // Gọi middleware với đồng hồ giả và ghi nhận thời gian chờ.
+  function hit(ip) {
+    const res = new Map();
+    res.setHeader = res.set;
+    const result = limiter({ ip, baseUrl: '/api/auth/login', path: '/' }, res, error => error);
+    return [result?.code, res.get('Retry-After')];
+  }
+
+  const accepted = [undefined, undefined];
+  assert.deepEqual(hit('A'), accepted);
+  now = 1000;
+  assert.deepEqual(hit('B'), accepted);
+  assert.deepEqual(hit('C'), ['TOO_MANY_REQUESTS', '2']);
+  assert.deepEqual(hit('B'), accepted);
+  now = 3000;
+  assert.deepEqual(hit('C'), accepted);
+  assert.deepEqual(hit('B'), ['TOO_MANY_REQUESTS', '1']);
+  now = 4000;
+  assert.deepEqual(hit('B'), accepted);
 });

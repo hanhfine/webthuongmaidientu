@@ -57,12 +57,43 @@ export async function setupTwoFactor(userId) {
   }
 
   const secret = generateTotpSecret();
-  user.twoFactorTempSecret = secret;
-  await user.save();
+  // Chỉ ghi khóa tạm khi tài khoản vẫn chưa bật 2FA.
+  const result = await User.updateOne(
+    { _id: userId, isActive: true, twoFactorEnabled: { $ne: true } },
+    { $set: { twoFactorTempSecret: secret } },
+  );
+  if (!result.matchedCount) {
+    throw new AppError(409, 'TWO_FACTOR_ALREADY_ENABLED', 'Không thể tiếp tục thiết lập 2FA');
+  }
 
   const issuer = 'TechStore';
   const otpauthUrl = buildOtpAuthUri({ issuer, accountName: user.email, secret });
   return { secret, otpauthUrl, issuer, accountName: user.email };
+}
+
+// Chỉ ghi trạng thái nếu mã khớp và tài khoản vẫn thỏa điều kiện.
+async function commitTotp(filter, matchedStep, changes, errorStatus) {
+  const invalidCode = new AppError(errorStatus, 'INVALID_TWO_FACTOR_CODE', 'Mã xác thực 2FA không đúng hoặc đã hết hạn');
+  if (matchedStep === null) throw invalidCode;
+
+  // Ghi bước đã dùng và thay đổi trạng thái trong cùng một lệnh.
+  const updated = await User.findOneAndUpdate(
+    { ...filter, isActive: true },
+    { $set: { ...changes, twoFactorLastStep: matchedStep } },
+    { returnDocument: 'after' },
+  );
+  if (!updated) throw invalidCode;
+  return updated;
+}
+
+// Chỉ nhận bước mới hơn của cùng khóa, kể cả với tài khoản chưa có field.
+function activeTotpFilter(user, matchedStep) {
+  return {
+    _id: user._id,
+    twoFactorEnabled: true,
+    twoFactorSecret: user.twoFactorSecret,
+    $or: [{ twoFactorLastStep: null }, { twoFactorLastStep: { $lt: matchedStep } }],
+  };
 }
 
 // Xác thực mã 6 số đầu tiên và kích hoạt 2FA cho tài khoản
@@ -73,17 +104,16 @@ export async function verifyTwoFactorSetup(userId, { code }) {
     throw new AppError(400, 'TWO_FACTOR_NOT_INITIALIZED', 'Vui lòng tạo khóa thiết lập 2FA trước');
   }
 
-  const isValid = verifyTotpCode(user.twoFactorTempSecret, code);
-  if (!isValid) {
-    throw new AppError(400, 'INVALID_TWO_FACTOR_CODE', 'Mã xác thực 2FA không đúng hoặc đã hết hạn');
-  }
-
-  user.twoFactorSecret = user.twoFactorTempSecret;
-  user.twoFactorTempSecret = null;
-  user.twoFactorEnabled = true;
-  await user.save();
-
-  return toDTO(user);
+  // Khóa mới bắt đầu lịch sử riêng bằng chính bước kích hoạt.
+  const secret = user.twoFactorTempSecret;
+  const matchedStep = verifyTotpCode(secret, code);
+  const updated = await commitTotp(
+    { _id: userId, twoFactorEnabled: { $ne: true }, twoFactorTempSecret: secret },
+    matchedStep,
+    { twoFactorSecret: secret, twoFactorTempSecret: null, twoFactorEnabled: true },
+    400,
+  );
+  return toDTO(updated);
 }
 
 // Hoàn tất đăng nhập bước 2 bằng token tạm và mã 6 số TOTP
@@ -103,12 +133,10 @@ export async function verifyTwoFactorLogin({ tempToken, code }) {
     throw new AppError(400, 'TWO_FACTOR_NOT_ENABLED', 'Tài khoản chưa bật xác thực 2 bước');
   }
 
-  const isValid = verifyTotpCode(user.twoFactorSecret, code);
-  if (!isValid) {
-    throw new AppError(401, 'INVALID_TWO_FACTOR_CODE', 'Mã xác thực 2FA không đúng hoặc đã hết hạn');
-  }
-
-  return { user: toDTO(user), token: await signToken(user) };
+  // Chỉ cấp phiên sau khi lưu được bước đăng nhập.
+  const matchedStep = verifyTotpCode(user.twoFactorSecret, code);
+  const updated = await commitTotp(activeTotpFilter(user, matchedStep), matchedStep, {}, 401);
+  return { user: toDTO(updated), token: await signToken(updated) };
 }
 
 // Tắt 2FA sau khi xác minh đúng mật khẩu và mã OTP hiện tại
@@ -124,15 +152,13 @@ export async function disableTwoFactor(userId, { password, code }) {
     throw new AppError(401, 'INVALID_CREDENTIALS', 'Mật khẩu không đúng');
   }
 
-  const isValid = verifyTotpCode(user.twoFactorSecret, code);
-  if (!isValid) {
-    throw new AppError(400, 'INVALID_TWO_FACTOR_CODE', 'Mã xác thực 2FA không đúng hoặc đã hết hạn');
-  }
-
-  user.twoFactorEnabled = false;
-  user.twoFactorSecret = null;
-  user.twoFactorTempSecret = null;
-  await user.save();
-
-  return toDTO(user);
+  // Kiểm tra lại hash và khóa trước khi tắt 2FA.
+  const matchedStep = verifyTotpCode(user.twoFactorSecret, code);
+  const updated = await commitTotp(
+    { ...activeTotpFilter(user, matchedStep), passwordHash: user.passwordHash },
+    matchedStep,
+    { twoFactorEnabled: false, twoFactorSecret: null, twoFactorTempSecret: null },
+    400,
+  );
+  return toDTO(updated);
 }

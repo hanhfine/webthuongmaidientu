@@ -97,26 +97,46 @@ export function creditCardDlpMiddleware(req, res, next) {
   return next();
 }
 
-export function createRateLimiter({ windowMs = 60_000, max = 20, enabled = true } = {}) {
+// Giới hạn từng IP và endpoint trong cửa sổ cố định.
+export function createRateLimiter({
+  windowMs = 60_000, max = 20, enabled = true, maxKeys = 10_000, nowFn = Date.now,
+} = {}) {
+  // Từ chối cấu hình không thể cấp bộ đếm hợp lệ.
+  if (!Number.isSafeInteger(maxKeys) || maxKeys <= 0) {
+    throw new RangeError('maxKeys phải là số nguyên dương an toàn');
+  }
   const hits = new Map();
 
+  // Thu hồi bộ đếm hết hạn trước khi cấp chỗ cho khóa mới.
   return function rateLimitMiddleware(req, res, next) {
     if (!enabled) return next();
-    const key = `${req.ip || 'unknown'}:${req.path}`;
-    const now = Date.now();
-    const entry = hits.get(key);
+    const baseUrl = req.baseUrl ?? '';
+    const path = (baseUrl + req.path).toLowerCase().replace(/\/+$/, '');
+    const key = `${req.ip || 'unknown'}:${path}`;
+    const now = nowFn();
 
-    if (!entry || now > entry.resetAt) {
-      hits.set(key, { count: 1, resetAt: now + windowMs });
-      return next();
+    // Cửa sổ có cùng độ dài nên khóa cũ nhất hết hạn trước.
+    for (const [oldKey, hit] of hits) {
+      if (hit.resetAt > now) break;
+      hits.delete(oldKey);
     }
 
-    entry.count += 1;
-    if (entry.count > max) {
-      const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+    // Không thay thế bộ đếm còn hiệu lực khi Map đầy.
+    let entry = hits.get(key);
+    if (!entry && hits.size < maxKeys) {
+      entry = { count: 0, resetAt: now + windowMs };
+      hits.set(key, entry);
+    }
+
+    // Hẹn thử lại khi bộ đếm tương ứng hoặc vị trí đầu tiên hết hạn.
+    if (!entry || entry.count >= max) {
+      const retryAt = entry ?? hits.values().next().value;
+      const retryAfterSec = Math.max(1, Math.ceil((retryAt.resetAt - now) / 1000));
       res.setHeader('Retry-After', String(retryAfterSec));
       return next(new AppError(429, 'TOO_MANY_REQUESTS', 'Quá nhiều yêu cầu trong thời gian ngắn, vui lòng thử lại sau'));
     }
+
+    entry.count += 1;
     return next();
   };
 }

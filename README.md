@@ -18,16 +18,14 @@ Lưu ý: `npm run dev`/`npm run seed` đặt `NODE_ENV=development`. `npm start`
 
 Chạy test (cần MongoDB đang chạy, dùng DB `webbanhang_test`): `npm test`.
 
-## Kiểm thử thanh toán tự động (VietQR Webhook)
+## Kiểm thử thanh toán tự động (SePay Webhook)
 
-Hệ thống hỗ trợ thanh toán chuyển khoản ngân hàng tự động qua VietQR / SePay.
-Xem hướng dẫn chi tiết các kịch bản kiểm thử (Test tự động, Test giả lập PowerShell, Test chuyển tiền thật qua Ngrok) tại: [docs/vietqr-testing-guide.md](docs/vietqr-testing-guide.md).
+Khi MongoDB replica set đã chạy, từ thư mục gốc repo, chạy riêng các test webhook SePay trên database kiểm thử:
 
-- Chạy nhanh 9 kịch bản kiểm thử tự động của luồng thanh toán:
-  ```powershell
-  cd backend
-  $env:NODE_ENV="test"; node --env-file-if-exists=.env --test tests/payment-webhook.test.js
-  ```
+```sh
+cd backend
+npx --no-install cross-env NODE_ENV=test node --env-file-if-exists=.env --test tests/sepay-webhook.test.js
+```
 
 ## Tài khoản dev
 

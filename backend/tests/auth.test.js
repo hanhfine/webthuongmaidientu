@@ -86,3 +86,13 @@ test('[OWASP A07 - Đăng xuất] Logout xóa cookie phiên và chặn gọi l�
   const res = await agent.get('/api/auth/me');
   assert.equal(res.status, 401);
 });
+
+// Kiểm tra họ tên sau khi bỏ thẻ và giữ nguyên mật khẩu.
+test('Đăng ký giữ tên tiếng Việt và từ chối tên chỉ có thẻ', async () => {
+  await request(app).post('/api/auth/register').send({ ...valid, fullName: '<b></b>' }).expect(400);
+  const password = '<b>password123</b>';
+  const res = await request(app).post('/api/auth/register')
+    .send({ ...valid, password, fullName: ' <b>Nguyễn An</b> ' }).expect(201);
+  assert.equal(res.body.fullName, 'Nguyễn An');
+  await request(app).post('/api/auth/login').send({ email: valid.email, password }).expect(200);
+});

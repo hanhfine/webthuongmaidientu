@@ -2,6 +2,7 @@ import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import request from 'supertest';
 import { app, setup, resetDb, teardown, loginAs, createUser, createProduct, addToCart, placeOrder, orderBody } from './helpers.js';
+import { Product } from '../src/models/Product.js';
 import { Order } from '../src/models/Order.js';
 import { Review } from '../src/models/Review.js';
 
@@ -229,4 +230,49 @@ test('[OWASP A03 - NoSQL Injection] Express 5 mongoSanitize giữ sạch req.que
   assert.equal(qRes.status, 200);
   assert.deepEqual(qRes.body.keys, ['q']);
   assert.equal(qRes.body.query.$gt, undefined);
+});
+
+// Kiểm tra giới hạn JSON độc lập với multipart.
+test('JSON lớn hơn 100kb trả 413', async () => {
+  await request(app).post('/api/auth/register').send({ fullName: 'a'.repeat(102400) }).expect(413);
+});
+
+// Kiểm tra dữ liệu đã làm sạch và cập nhật từng phần.
+test('Danh mục và sản phẩm lọc thẻ, giữ nội dung không cập nhật', async () => {
+  const { agent } = await loginAs({ role: 'admin' });
+  const category = await agent.post('/api/categories').send({ name: '<i>Máy tính</i>' }).expect(201);
+  assert.equal(category.body.name, 'Máy tính');
+  const categoryPath = '/api/categories/' + category.body._id;
+  await agent.put(categoryPath).send({ name: '<i></i>' }).expect(400);
+  const changed = await agent.put(categoryPath).send({ name: '<b>Điện thoại</b>' }).expect(200);
+  assert.equal(changed.body.name, 'Điện thoại');
+
+  // Tạo sản phẩm với cả hai loại URL.
+  const data = {
+    name: '<b>Máy A</b>', brand: '<i>Hãng A</i>', description: '<p>Mô tả</p>',
+    categoryId: category.body._id, price: 100, stock: 1,
+    image: '/api/images/' + category.body._id, images: ['http://example.com/a', 'https://example.com/b'],
+  };
+  await agent.post('/api/products').send({ ...data, image: 'data:text/plain,a' }).expect(400);
+  const created = await agent.post('/api/products').send(data).expect(201);
+  const path = '/api/products/' + created.body._id;
+
+  // Loại dữ liệu không hợp lệ trước khi ghi.
+  for (const patch of [
+    { name: '<i></i>' }, { brand: '<i></i>' }, { image: 'javascript:void(0)' },
+    { image: 'https://user@example.com/photo' },
+    { images: [data.image, 'https://:pass@example.com/photo'] },
+    { image: '/api/images/bad' }, { images: [data.image, 'ftp://example.com/a'] },
+  ]) {
+    const bad = await agent.put(path).send(patch).expect(400);
+    assert.equal(bad.body.code, 'VALIDATION');
+  }
+
+  // Kiểm tra dữ liệu thật sau lần sửa giá.
+  await agent.put(path).send({ price: 101 }).expect(200);
+  const stored = await Product.findById(created.body._id);
+  assert.equal(stored.name, 'Máy A');
+  assert.equal(stored.brand, 'Hãng A');
+  assert.equal(stored.description, 'Mô tả');
+  await agent.put(path).send({ image: null, images: [data.image] }).expect(200);
 });

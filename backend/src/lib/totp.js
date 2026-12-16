@@ -87,11 +87,11 @@ export function generateTotpCode(secret, timeMs = Date.now()) {
   return computeTotpForCounter(secretBuffer, counter);
 }
 
-// Xác thực mã TOTP 6 chữ số có hỗ trợ lệch đồng hồ ±window bước
+// Trả bước khớp của mã TOTP trong cửa sổ cho phép hoặc null.
 export function verifyTotpCode(secret, code, { window = 1, timeMs = Date.now() } = {}) {
   const normalizedCode = String(code || '').replace(/\s+/g, '');
   if (!/^\d{6}$/.test(normalizedCode) || !secret) {
-    return false;
+    return null;
   }
 
   const secretBuffer = decodeBase32(secret);
@@ -105,11 +105,11 @@ export function verifyTotpCode(secret, code, { window = 1, timeMs = Date.now() }
     const expectedCode = computeTotpForCounter(secretBuffer, candidateCounter);
     const expectedBuffer = Buffer.from(expectedCode, 'utf8');
     if (crypto.timingSafeEqual(providedBuffer, expectedBuffer)) {
-      return true;
+      return candidateCounter;
     }
   }
 
-  return false;
+  return null;
 }
 
 // Tạo đường dẫn chuẩn otpauth:// để nhập vào ứng dụng Google Authenticator

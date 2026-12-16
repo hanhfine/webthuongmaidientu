@@ -11,6 +11,8 @@ const userSchema = new mongoose.Schema(
     // Trạng thái và khóa bí mật xác thực 2 bước (TOTP)
     twoFactorEnabled: { type: Boolean, default: false },
     twoFactorSecret: { type: String, default: null },
+    // Ghi bước thời gian vừa dùng với khóa hiện tại.
+    twoFactorLastStep: { type: Number, default: null },
     twoFactorTempSecret: { type: String, default: null },
   },
   { timestamps: true },

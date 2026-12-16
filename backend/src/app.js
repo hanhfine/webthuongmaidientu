@@ -46,7 +46,8 @@ export function createApp({
   );
 
   // 2. Body & Cookie Parsing
-  app.use(express.json());
+  // Giới hạn kích thước JSON riêng với ảnh multipart.
+  app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());
 
   // 3. Security Sanitize, Honeypot, DLP & Rate Limiting

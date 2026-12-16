@@ -1,18 +1,24 @@
 import { z } from 'zod';
+import { isSafeUrl, sanitizeText } from '../lib/sanitize.js';
 
 const objectId = z.string().regex(/^[0-9a-f]{24}$/i, 'ID không hợp lệ');
 
+// Dùng cùng quy tắc URL cho ảnh chính và bộ ảnh.
+const imageUrl = z.string().trim().refine(isSafeUrl, 'URL ảnh không hợp lệ');
+
 export const productSchema = z.object({
-  name: z.string().trim().min(1, 'Tên sản phẩm bắt buộc'),
+  // Kiểm tra nội dung còn lại sau khi loại thẻ HTML.
+  name: z.string().transform(sanitizeText).pipe(z.string().min(1, 'Tên sản phẩm bắt buộc')),
   categoryId: objectId,
-  brand: z.string().trim().min(1, 'Hãng bắt buộc'),
+  // Kiểm tra nội dung còn lại sau khi loại thẻ HTML.
+  brand: z.string().transform(sanitizeText).pipe(z.string().min(1, 'Hãng bắt buộc')),
   price: z.number().int().min(0),
   stock: z.number().int().min(0),
-  description: z.string().default(''),
+  description: z.string().transform(sanitizeText).default(''),
   specs: z.record(z.string()).default({}),
   imageId: objectId.nullable().optional(),
-  image: z.string().trim().url('URL ảnh không hợp lệ').nullable().optional(),
-  images: z.array(z.string().trim().url('URL ảnh không hợp lệ')).optional(),
+  image: imageUrl.nullable().optional(),
+  images: z.array(imageUrl).optional(),
   isActive: z.boolean().optional(),
 });
 

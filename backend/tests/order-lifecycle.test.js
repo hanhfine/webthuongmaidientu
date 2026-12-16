@@ -1,6 +1,8 @@
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { setup, resetDb, teardown, loginAs, createProduct, createPromotion, placeOrder } from './helpers.js';
+import request from 'supertest';
+// Dùng chung ứng dụng Express với các helper kiểm thử đơn hàng.
+import { app, setup, resetDb, teardown, loginAs, createProduct, createPromotion, placeOrder } from './helpers.js';
 import { Product } from '../src/models/Product.js';
 import { Promotion } from '../src/models/Promotion.js';
 
@@ -106,4 +108,26 @@ test('[OWASP A04 - Toàn vẹn thanh toán] Chỉ được xác nhận thanh to�
   const other = await placeOrder(user, [[await createProduct(), 1]]);
   await admin.agent.patch(`/api/admin/orders/${other._id}/status`).send({ status: 'cancelled' });
   assert.equal((await admin.agent.patch(`/api/admin/orders/${other._id}/payment`).send({ paymentStatus: 'paid' })).status, 409);
+});
+
+// Kiểm thử quyền truy cập endpoint xem trạng thái thanh toán đơn hàng
+test('[OWASP A01 - Chống IDOR] API payment-status chặn chưa đăng nhập (401), chặn khách khác (403), cho phép chủ đơn (200)', async () => {
+  const { agent: clientA, user: userA } = await loginAs();
+  const { agent: clientB } = await loginAs();
+
+  const product = await createProduct();
+  const orderA = await placeOrder(userA, [[product, 1]], { paymentMethod: 'bank' });
+
+  // Khách chưa đăng nhập bị chặn 401
+  const resUnauth = await request(app).get(`/api/orders/${orderA._id}/payment-status`);
+  assert.equal(resUnauth.status, 401);
+
+  // Khách khác xem đơn của khách A bị chặn 403
+  const resForbidden = await clientB.get(`/api/orders/${orderA._id}/payment-status`);
+  assert.equal(resForbidden.status, 403);
+
+  // Chủ đơn xem trạng thái thanh toán thành công
+  const resSuccess = await clientA.get(`/api/orders/${orderA._id}/payment-status`);
+  assert.equal(resSuccess.status, 200);
+  assert.equal(resSuccess.body.paymentStatus, 'pending');
 });

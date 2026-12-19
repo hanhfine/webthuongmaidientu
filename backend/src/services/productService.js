@@ -78,6 +78,108 @@ export async function listBrands() {
   return brands.sort((a, b) => a.localeCompare(b));
 }
 
+const PUBLIC_ASSISTANT_FIELDS =
+  '_id name slug categoryId brand price stock description specs image images imageId ratingAvg ratingCount isActive';
+
+// Truy vấn sản phẩm công khai cho trợ lý AI theo tiêu chí cứng (không chiếu trường nội bộ)
+export async function findPublicForAssistant(criteria = {}) {
+  const {
+    category,
+    brand,
+    excludedBrands,
+    minPrice,
+    maxPrice,
+    maxPriceExclusive = false,
+    inStockOnly = false,
+    productIds,
+    q,
+    limit = 500,
+  } = criteria;
+
+  const filter = { isActive: true };
+  const andConditions = [];
+
+  // Lọc theo danh sách ID sản phẩm cụ thể nếu được yêu cầu
+  if (Array.isArray(productIds) && productIds.length > 0) {
+    const validIds = productIds
+      .filter((id) => typeof id === 'string' && /^[0-9a-f]{24}$/i.test(id))
+      .map((id) => toObjectId(id));
+    if (validIds.length === 0) return [];
+    filter._id = { $in: validIds };
+  }
+
+  // Lọc theo 3 danh mục thật của cửa hàng (khớp theo tên hoặc slug)
+  if (category) {
+    const catSlug = slugify(String(category));
+    const catRegex = new RegExp(`^${escapeRegex(String(category).trim())}$`, 'i');
+    const cat = await Category.findOne({ $or: [{ slug: catSlug }, { name: catRegex }] }).lean();
+    if (!cat) return [];
+    filter.categoryId = cat._id;
+  }
+
+  // Lọc theo hãng được chọn và loại trừ hãng không mong muốn
+  if (brand) {
+    andConditions.push({ brand: new RegExp(`^${escapeRegex(String(brand).trim())}$`, 'i') });
+  }
+  if (Array.isArray(excludedBrands) && excludedBrands.length > 0) {
+    const excludeRegexes = excludedBrands
+      .map((b) => String(b || '').trim())
+      .filter(Boolean)
+      .map((b) => new RegExp(`^${escapeRegex(b)}$`, 'i'));
+    if (excludeRegexes.length > 0) {
+      andConditions.push({ brand: { $nin: excludeRegexes } });
+    }
+  }
+
+  // Lọc theo từ khóa tên hoặc hãng nếu có
+  if (q && String(q).trim()) {
+    const re = new RegExp(escapeRegex(String(q).trim()), 'i');
+    andConditions.push({ $or: [{ name: re }, { brand: re }] });
+  }
+
+  if (andConditions.length > 0) {
+    filter.$and = andConditions;
+  }
+
+  // Lọc theo khoảng giá với hỗ trợ biên loại trừ (maxPriceExclusive)
+  if (minPrice !== undefined && minPrice !== null) {
+    filter.price = filter.price || {};
+    filter.price.$gte = Number(minPrice);
+  }
+  if (maxPrice !== undefined && maxPrice !== null) {
+    filter.price = filter.price || {};
+    if (maxPriceExclusive) {
+      filter.price.$lt = Number(maxPrice);
+    } else {
+      filter.price.$lte = Number(maxPrice);
+    }
+  }
+
+  // Lọc sản phẩm còn hàng khi có yêu cầu
+  if (inStockOnly) {
+    filter.stock = { $gt: 0 };
+  }
+
+  const safeLimit = Math.min(Math.max(Number(limit) || 500, 1), 1000);
+  return Product.find(filter).select(PUBLIC_ASSISTANT_FIELDS).limit(safeLimit).lean();
+}
+
+// Tải snapshot công khai theo danh sách ID cho hydrate lịch sử (không lọc isActive, không lộ trường nội bộ)
+export async function findAssistantSnapshotsByIds(productIds = []) {
+  if (!Array.isArray(productIds) || productIds.length === 0) return [];
+  const uniqueIds = Array.from(
+    new Set(
+      productIds
+        .map((id) => String(id || '').trim())
+        .filter((id) => /^[0-9a-f]{24}$/i.test(id)),
+    ),
+  ).slice(0, 200);
+  if (uniqueIds.length === 0) return [];
+  return Product.find({ _id: { $in: uniqueIds.map((id) => toObjectId(id)) } })
+    .select(PUBLIC_ASSISTANT_FIELDS)
+    .lean();
+}
+
 async function assertCategory(categoryId) {
   const valid = /^[0-9a-f]{24}$/i.test(categoryId);
   if (!valid || !(await Category.exists({ _id: categoryId }))) {

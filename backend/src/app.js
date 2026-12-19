@@ -20,10 +20,15 @@ export function createApp({
   forceHttps = config.forceHttps,
   enableRateLimit = config.env !== 'test',
   tarpitMs = config.env === 'test' ? 0 : 2000,
+  chatAdapter,
+  chatConfig,
 } = {}) {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  // Lưu adapter và cấu hình chat tùy chọn cho kiểm thử hoặc ghi đè cấu hình
+  if (chatAdapter !== undefined) app.locals.chatAdapter = chatAdapter;
+  if (chatConfig !== undefined) app.locals.chatConfig = chatConfig;
 
   // 1. Security Headers, HTTPS & Scanner Tarpit
   app.use(securityHeaders({ forceHttps }));
@@ -46,6 +51,34 @@ export function createApp({
   );
 
   // 2. Body & Cookie Parsing
+  // Pre-limiter 60/phút theo IP cố định và giới hạn JSON 16 KiB riêng cho /api/chat trước parser chung 100kb
+  const chatPreLimiter = createRateLimiter({
+    windowMs: 60_000,
+    max: 60,
+    enabled: enableRateLimit,
+    keyGenerator: (req) => `ip:${req.ip || 'unknown'}:chat-pre`,
+  });
+  // Lưu bộ limiter riêng cho message (10/phút) và lịch sử (60/phút) cô lập theo từng app
+  app.locals.chatLimiters = {
+    messageLimiter: createRateLimiter({
+      windowMs: 60_000,
+      max: 10,
+      enabled: enableRateLimit,
+      keyGenerator: (req) => (req.user?.id ? `user:${req.user.id}:chat-msg` : `ip:${req.ip || 'unknown'}:chat-msg`),
+    }),
+    historyLimiter: createRateLimiter({
+      windowMs: 60_000,
+      max: 60,
+      enabled: enableRateLimit,
+      keyGenerator: (req) => `user:${req.user?.id || 'anon'}:chat-history`,
+    }),
+  };
+  app.use('/api/chat', chatPreLimiter, express.json({ limit: 16384 }), (err, req, res, next) => {
+    if (err && err.type === 'entity.too.large') {
+      return next(new AppError(413, 'PAYLOAD_TOO_LARGE', 'Nội dung yêu cầu vượt quá 16 KiB'));
+    }
+    return next(err);
+  });
   // Giới hạn kích thước JSON riêng với ảnh multipart.
   app.use(express.json({ limit: '100kb' }));
   app.use(cookieParser());

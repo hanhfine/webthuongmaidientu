@@ -32,3 +32,28 @@ export const requireRole = (role) => (req, res, next) => {
 };
 
 export const requireAdmin = [authenticate, requireRole('admin')];
+
+// Xác thực tùy chọn cho trợ lý mua sắm: cho phép khách chưa đăng nhập và chặn tài khoản quản trị
+export async function optionalAuthenticate(req, res, next) {
+  const cookies = req.cookies || {};
+  const hasTokenCookie = Object.prototype.hasOwnProperty.call(cookies, 'token');
+  if (!hasTokenCookie) {
+    req.user = null;
+    return next();
+  }
+  try {
+    let authError = null;
+    await authenticate(req, res, (err) => {
+      authError = err || null;
+    });
+    if (authError) {
+      return next(authError);
+    }
+    if (req.user?.role === 'admin') {
+      return next(new AppError(403, 'FORBIDDEN', 'Tài khoản quản trị không sử dụng trợ lý mua sắm'));
+    }
+    return next();
+  } catch (err) {
+    return next(err);
+  }
+}

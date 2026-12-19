@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, use, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
+import { useRouter, usePathname } from 'next/navigation';
 import Link from 'next/link';
 import {
   Star,
@@ -19,16 +19,19 @@ import { formatVND } from '@/lib/format';
 import { resolveProductGallery } from '@/lib/productImage';
 import { useAuth } from '@/context/AuthContext';
 import { useCart } from '@/context/CartContext';
+import { useChatPageContext } from '@/context/ChatPageContext';
 import { useToast } from '@/context/ToastContext';
 import api from '@/lib/api';
 
 export default function ProductDetailPage({ params }) {
   const router = useRouter();
+  const pathname = usePathname();
   const resolvedParams = use(params);
   const slugOrId = resolvedParams.slug;
 
   const { user, isAdmin } = useAuth();
   const { addToCart } = useCart();
+  const { setActiveProduct, clearActiveProduct } = useChatPageContext();
   const toast = useToast();
 
   const [product, setProduct] = useState(null);
@@ -52,6 +55,23 @@ export default function ProductDetailPage({ params }) {
   useEffect(() => {
     loadProduct(false);
   }, [loadProduct]);
+
+  // Đăng ký productId thật cho trợ lý AI và tự xóa khi rời trang
+  useEffect(() => {
+    if (!product?._id) {
+      clearActiveProduct();
+      return undefined;
+    }
+    const currentId = String(product._id);
+    setActiveProduct({
+      productId: currentId,
+      productName: product.name || '',
+      pathname: pathname || '',
+    });
+    return () => {
+      clearActiveProduct(currentId);
+    };
+  }, [product?._id, product?.name, pathname, setActiveProduct, clearActiveProduct]);
 
   const handleAddToCart = async () => {
     if (!product || addingToCart || buyingNow) return;

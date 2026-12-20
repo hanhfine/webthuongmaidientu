@@ -1,12 +1,107 @@
+// Kiểm thử xác thực và quản lý phiên người dùng.
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import request from 'supertest';
+import { SignJWT } from 'jose';
+import { config } from '../src/config.js';
+import { matchesVersion, signToken, signTwoFactorTempToken } from '../src/lib/auth.js';
 import { User } from '../src/models/User.js';
 import { app, setup, resetDb, teardown, createUser, loginAs } from './helpers.js';
 
 before(setup);
 beforeEach(resetDb);
 after(teardown);
+
+const changePath = '/api/auth/change-password';
+const passwords = { currentPassword: 'password123', newPassword: ' Mới 123 ' };
+
+// Từ chối ký cả hai loại token khi phiên bản bị lỗi.
+test('Không ký phiên chính hoặc phiên 2FA với phiên bản sai', async function rejectInvalidVersion() {
+  // Kiểm tra cả giá trị rỗng, sai kiểu và ngoài miền hợp lệ.
+  for (const tokenVersion of [null, '0', false, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    const user = { _id: 'test', role: 'customer', tokenVersion };
+    await assert.rejects(signToken(user), /Invalid token version/);
+    await assert.rejects(signTwoFactorTempToken(user), /Invalid token version/);
+  }
+});
+
+// Kiểm tra dữ liệu sai không làm thay đổi phiên.
+test('Đổi mật khẩu yêu cầu đăng nhập, đúng mật khẩu cũ và mật khẩu mới hợp lệ', async () => {
+  await request(app).post(changePath).send(passwords).expect(401);
+  const { agent, user } = await loginAs();
+  const cases = [
+    [{ currentPassword: '' }, 400, 'VALIDATION'],
+    [{ newPassword: '1234567' }, 400, 'VALIDATION'],
+    [{ extra: true }, 400, 'VALIDATION'],
+    [{ currentPassword: 'sai' }, 401, 'INVALID_CREDENTIALS'],
+    [{ newPassword: passwords.currentPassword }, 400, 'PASSWORD_UNCHANGED'],
+  ];
+  for (const [fields, status, code] of cases) {
+    const result = await agent.post(changePath).send({ ...passwords, ...fields }).expect(status);
+    assert.equal(result.body.code, code);
+    assert.equal(result.headers['set-cookie'], undefined);
+  }
+  const stored = await User.findById(user._id);
+  assert.equal(stored.passwordHash, user.passwordHash);
+  assert.equal(stored.tokenVersion, 0);
+  await agent.get('/api/auth/me').expect(200);
+});
+
+// Xác minh phiên thay thế và thu hồi cả hai cookie cũ.
+test('Đổi mật khẩu giữ thiết bị hiện tại, thu hồi phiên trước và giữ nguyên khoảng trắng', async () => {
+  const { user } = await createUser();
+  const agent = request.agent(app);
+  const login = { email: user.email, password: passwords.currentPassword };
+  const first = await agent.post('/api/auth/login').send(login).expect(200);
+  const other = request.agent(app);
+  await other.post('/api/auth/login').send(login).expect(200);
+  const changed = await agent.post(changePath).send(passwords).expect(200);
+  assert.deepEqual(Object.keys(changed.body), ['message']);
+  assert.match(changed.headers['set-cookie'][0], /HttpOnly/);
+  const profile = await agent.get('/api/auth/me').expect(200);
+  assert.equal(profile.body.tokenVersion, undefined);
+  assert.equal(profile.body.passwordHash, undefined);
+  const previous = first.headers['set-cookie'][0].split(';')[0];
+  await request(app).get('/api/auth/me').set('Cookie', previous).expect(401);
+  await other.get('/api/auth/me').expect(401);
+  await request(app).post('/api/auth/login').send(login).expect(401);
+  await request(app).post('/api/auth/login').send({ ...login, password: passwords.newPassword }).expect(200);
+  assert.equal((await User.findById(user._id)).tokenVersion, 1);
+});
+
+// Mô phỏng tài khoản và JWT được tạo trước khi thêm phiên bản.
+test('Phiên thiếu phiên bản chỉ hợp lệ trước lần đổi mật khẩu đầu tiên', async () => {
+  const { user } = await createUser();
+  await User.collection.updateOne({ _id: user._id }, { $unset: { tokenVersion: 1 } });
+  const legacy = await new SignJWT({ role: user.role }).setSubject(String(user._id))
+    .setProtectedHeader({ alg: 'HS256' }).setExpirationTime('5m')
+    .sign(new TextEncoder().encode(config.jwtSecret));
+  const cookie = 'token=' + legacy;
+  await request(app).get('/api/auth/me').set('Cookie', cookie).expect(200);
+  await request(app).post(changePath).set('Cookie', cookie).send(passwords).expect(200);
+  await request(app).get('/api/auth/me').set('Cookie', cookie).expect(401);
+  assert.equal((await User.findById(user._id)).tokenVersion, 1);
+  // Giá trị sai kiểu không được coi như phiên bản bị thiếu.
+  for (const tokenVersion of [null, '0', false, -1, 1.5]) {
+    assert.equal(matchesVersion({ tokenVersion }, {}), false);
+    assert.equal(matchesVersion({}, { tokenVersion }), false);
+  }
+});
+
+// Kiểm tra hai yêu cầu cùng dùng một phiên ban đầu.
+test('Chỉ một yêu cầu đổi mật khẩu đồng thời được ghi', async () => {
+  const { agent, user } = await loginAs();
+  const results = await Promise.all([
+    agent.post(changePath).send(passwords),
+    agent.post(changePath).send({ ...passwords, newPassword: 'Khác 12345' }),
+  ]);
+  const failed = results.find(result => result.status !== 200);
+  assert.equal(results.filter(result => result.status === 200).length, 1);
+  assert.equal(failed.status, 409);
+  assert.equal(failed.body.code, 'PASSWORD_CHANGED');
+  assert.equal(failed.headers['set-cookie'], undefined);
+  assert.equal((await User.findById(user._id)).tokenVersion, 1);
+});
 
 // Kiểm tra cập nhật một phần và xóa số trên tài khoản cũ.
 test('Hồ sơ giữ trường không gửi, làm sạch tên và xóa số bằng null', async () => {

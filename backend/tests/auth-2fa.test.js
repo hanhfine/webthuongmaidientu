@@ -17,6 +17,44 @@ before(setup);
 beforeEach(resetDb);
 after(teardown);
 
+// Đổi mật khẩu sau khi đọc tài khoản nhưng trước khi ghi bước OTP.
+test('Đổi mật khẩu chặn phiên 2FA đang xác nhận và giữ khóa cho lần đăng nhập mới', async (t) => {
+  const { agent, user } = await loginAs();
+  const setupResult = await agent.post('/api/auth/2fa/setup').expect(200);
+  const secret = setupResult.body.secret;
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  await agent.post('/api/auth/2fa/verify-setup').send({ code: generateTotpCode(secret) }).expect(200);
+  const login = { email: user.email, password: 'password123' };
+  const pending = await request(app).post('/api/auth/login').send(login).expect(200);
+  const nextStep = now + 30000;
+  t.mock.method(Date, 'now', () => nextStep);
+  const code = generateTotpCode(secret);
+  const verifyPath = '/api/auth/2fa/verify-login';
+  const attempt = { tempToken: pending.body.tempToken, code };
+  const passwords = { currentPassword: login.password, newPassword: 'newPassword123' };
+
+  // Chèn yêu cầu đổi mật khẩu ngay trước lệnh ghi OTP thật trên MongoDB.
+  const original = User.findOneAndUpdate;
+  t.mock.method(User, 'findOneAndUpdate', async function changeBeforeWrite(...args) {
+    await agent.post('/api/auth/change-password').send(passwords).expect(200);
+    return original.apply(this, args);
+  }, { times: 1 });
+  const rejected = await request(app).post(verifyPath).send(attempt).expect(401);
+  assert.equal(rejected.headers['set-cookie'], undefined);
+  const expired = await request(app).post(verifyPath).send(attempt).expect(401);
+  assert.equal(expired.body.code, 'INVALID_TWO_FACTOR_SESSION');
+  const profile = await agent.get('/api/auth/me').expect(200);
+  assert.equal(profile.body.twoFactorEnabled, true);
+
+  // Phiên mới dùng được chính mã chưa bị tiêu thụ.
+  const fresh = await request(app).post('/api/auth/login')
+    .send({ email: user.email, password: passwords.newPassword }).expect(200);
+  const device = request.agent(app);
+  await device.post(verifyPath).send({ tempToken: fresh.body.tempToken, code }).expect(200);
+  await device.get('/api/auth/me').expect(200);
+});
+
 test('[OWASP A07 - 2FA] Thiết lập, kích hoạt 2FA, đăng nhập 2 bước và không lộ secret', async (t) => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);

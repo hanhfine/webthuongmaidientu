@@ -2,6 +2,7 @@ import * as authService from '../services/authService.js';
 import {
   registerSchema,
   profileSchema,
+  changePasswordSchema,
   loginSchema,
   verifyTwoFactorSetupSchema,
   verifyTwoFactorLoginSchema,
@@ -42,6 +43,13 @@ export function logout(req, res) {
 export async function updateProfile(req, res) {
   const changes = profileSchema.parse(req.body);
   res.json(await authService.updateProfile(req.user.id, changes));
+}
+
+// Cấp cookie thay thế cho thiết bị vừa đổi mật khẩu.
+export async function changePassword(req, res) {
+  const input = changePasswordSchema.parse(req.body);
+  const { token, message } = await authService.changePassword(req.user, input);
+  res.cookie('token', token, cookieOptionsFor(req)).json({ message });
 }
 
 export async function me(req, res) {

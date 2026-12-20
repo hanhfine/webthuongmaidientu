@@ -23,6 +23,12 @@ export const profileSchema = z.object({
   'Cần cập nhật ít nhất một trường',
 );
 
+// Giữ nguyên khoảng trắng trong cả hai mật khẩu.
+export const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1, 'Cần nhập mật khẩu hiện tại'),
+  newPassword: z.string().min(8, 'Mật khẩu mới tối thiểu 8 ký tự'),
+}).strict();
+
 export const loginSchema = z.object({
   email,
   password: z.string().min(1, 'Mật khẩu bắt buộc'),

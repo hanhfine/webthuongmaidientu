@@ -1,5 +1,5 @@
 import { AppError } from '../lib/errors.js';
-import { verifyToken } from '../lib/auth.js';
+import { verifyToken, matchesVersion, readTokenVersion } from '../lib/auth.js';
 import { User } from '../models/User.js';
 
 export async function authenticate(req, res, next) {
@@ -18,11 +18,12 @@ export async function authenticate(req, res, next) {
   if (!/^[0-9a-f]{24}$/i.test(String(payload.sub || ''))) {
     throw new AppError(401, 'UNAUTHENTICATED', 'Phiên đăng nhập không hợp lệ');
   }
-  const user = await User.findById(payload.sub).select('role isActive');
-  if (!user || !user.isActive) {
+  // Đọc giá trị gốc để từ chối phiên đã thu hồi hoặc sai kiểu.
+  const user = await User.findById(payload.sub).select('role isActive tokenVersion').lean();
+  if (!user || !user.isActive || !matchesVersion(payload, user)) {
     throw new AppError(401, 'UNAUTHENTICATED', 'Phiên đăng nhập không hợp lệ');
   }
-  req.user = { id: String(user._id), role: user.role };
+  req.user = { id: String(user._id), role: user.role, tokenVersion: readTokenVersion(payload.tokenVersion) };
   next();
 }
 

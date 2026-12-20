@@ -37,9 +37,13 @@ export function AuthProvider({ children }) {
     return data;
   };
 
-  // Xác thực mã 6 số 2FA ở bước 2 khi đăng nhập
-  const verifyTwoFactorLogin = async (tempToken, code) => {
-    const data = await api.post('/api/auth/2fa/verify-login', { tempToken, code });
+  // Xác thực bước 2 khi đăng nhập bằng mã 6 số TOTP hoặc một mã dự phòng
+  const verifyTwoFactorLogin = async (tempToken, codeOrOptions) => {
+    const payload =
+      typeof codeOrOptions === 'string'
+        ? { tempToken, code: codeOrOptions }
+        : { tempToken, ...codeOrOptions };
+    const data = await api.post('/api/auth/2fa/verify-login', payload);
     setUser(data);
     return data;
   };

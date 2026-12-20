@@ -27,3 +27,38 @@ export async function setStatus(actingAdminId, id, isActive) {
   if (!user) throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy người dùng');
   return toDTO(user);
 }
+
+// Quản trị viên đặt lại 2FA cho tài khoản khác khi người dùng mất ứng dụng xác thực
+export async function resetTwoFactor(actingAdminId, id) {
+  const targetId = toObjectId(id);
+  if (String(actingAdminId) === String(targetId)) {
+    throw new AppError(400, 'CANNOT_RESET_OWN_2FA', 'Không thể tự đặt lại 2FA của chính bạn qua trang quản trị');
+  }
+
+  const existing = await User.findById(targetId).select('twoFactorEnabled').lean();
+  if (!existing) {
+    throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy người dùng');
+  }
+  if (!existing.twoFactorEnabled) {
+    throw new AppError(400, 'TWO_FACTOR_NOT_ENABLED', 'Tài khoản này chưa bật xác thực 2 bước');
+  }
+
+  // Tắt 2FA, xóa khóa và mã dự phòng, đồng thời tăng tokenVersion để hủy phiên 2FA cũ
+  const updated = await User.findByIdAndUpdate(
+    targetId,
+    {
+      $set: {
+        twoFactorEnabled: false,
+        twoFactorSecret: null,
+        twoFactorTempSecret: null,
+        twoFactorRecoveryCodes: [],
+      },
+      $inc: { tokenVersion: 1 },
+    },
+    { returnDocument: 'after' },
+  );
+  if (!updated) {
+    throw new AppError(404, 'NOT_FOUND', 'Không tìm thấy người dùng');
+  }
+  return toDTO(updated);
+}

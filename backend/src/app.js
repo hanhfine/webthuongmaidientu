@@ -22,13 +22,17 @@ export function createApp({
   tarpitMs = config.env === 'test' ? 0 : 2000,
   chatAdapter,
   chatConfig,
+  googleOAuthAdapter,
+  googleOAuthConfig,
 } = {}) {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
-  // Lưu adapter và cấu hình chat tùy chọn cho kiểm thử hoặc ghi đè cấu hình
+  // Lưu adapter và cấu hình chat / Google OAuth tùy chọn cho kiểm thử
   if (chatAdapter !== undefined) app.locals.chatAdapter = chatAdapter;
   if (chatConfig !== undefined) app.locals.chatConfig = chatConfig;
+  if (googleOAuthAdapter !== undefined) app.locals.googleOAuthAdapter = googleOAuthAdapter;
+  if (googleOAuthConfig !== undefined) app.locals.googleOAuthConfig = googleOAuthConfig;
 
   // 1. Security Headers, HTTPS & Scanner Tarpit
   app.use(securityHeaders({ forceHttps }));
@@ -92,8 +96,12 @@ export function createApp({
   const authLimiter = createRateLimiter({ windowMs: 60_000, max: 15, enabled: enableRateLimit });
   app.use('/api/auth/login', authLimiter);
   app.use('/api/auth/register', authLimiter);
-  // Giới hạn tần suất thử mã 2FA khi đăng nhập để chống brute-force
+  app.use('/api/auth/set-password', authLimiter);
+  // Giới hạn tần suất thử mã 2FA, tạo lại mã dự phòng và OAuth Google để chống brute-force
   app.use('/api/auth/2fa/verify-login', authLimiter);
+  app.use('/api/auth/2fa/recovery-codes/regenerate', authLimiter);
+  app.use('/api/auth/google', authLimiter);
+  app.use('/api/auth/google/callback', authLimiter);
   app.use('/api/promotions/validate', authLimiter);
 
   // 4. Health & API Routes

@@ -243,4 +243,38 @@ test('[OWASP A01 - Phân quyền Admin] Admin xem chi tiết đơn hàng thành 
   assert.equal(cfgRes.status, 200);
   assert.equal(typeof cfgRes.body.shippingFee, 'number');
   assert.ok(cfgRes.body.bank.name && cfgRes.body.bank.account);
+  assert.equal(typeof cfgRes.body.googleOAuthEnabled, 'boolean');
+});
+
+test('[OWASP A01 - Admin Reset 2FA] Admin đặt lại 2FA cho khách hàng, bị chặn tự đặt lại mình và khách bị chặn 403', async () => {
+  const { generateTotpCode } = await import('../src/lib/totp.js');
+  const admin = await loginAs({ role: 'admin' });
+  const customer = await loginAs({ email: 'reset2fa@test.local', password: 'password123' });
+
+  // Khách hàng không được gọi API reset 2FA
+  await customer.agent.post(`/api/admin/users/${customer.user._id}/reset-2fa`).expect(403);
+
+  // Tài khoản chưa bật 2FA trả 400 TWO_FACTOR_NOT_ENABLED
+  const notEnabled = await admin.agent.post(`/api/admin/users/${customer.user._id}/reset-2fa`).expect(400);
+  assert.equal(notEnabled.body.code, 'TWO_FACTOR_NOT_ENABLED');
+
+  // Khách bật 2FA xong và kiểm tra đăng nhập yêu cầu 2FA
+  const setup = await customer.agent.post('/api/auth/2fa/setup').expect(200);
+  await customer.agent.post('/api/auth/2fa/verify-setup').send({ code: generateTotpCode(setup.body.secret) }).expect(200);
+  const step1 = await request(app).post('/api/auth/login').send({ email: 'reset2fa@test.local', password: 'password123' }).expect(200);
+  assert.equal(step1.body.requiresTwoFactor, true);
+
+  // Admin không thể tự đặt lại 2FA của chính mình
+  const selfReset = await admin.agent.post(`/api/admin/users/${admin.user._id}/reset-2fa`).expect(400);
+  assert.equal(selfReset.body.code, 'CANNOT_RESET_OWN_2FA');
+
+  // Admin đặt lại 2FA cho khách hàng thành công và hủy luôn phiên tạm 2FA cũ
+  const resetRes = await admin.agent.post(`/api/admin/users/${customer.user._id}/reset-2fa`).expect(200);
+  assert.equal(resetRes.body.twoFactorEnabled, false);
+  assert.equal(resetRes.body.recoveryCodesRemaining, 0);
+
+  // Đăng nhập lại bình thường 1 bước và token 2FA cũ không còn hợp lệ
+  await request(app).post('/api/auth/2fa/verify-login').send({ tempToken: step1.body.tempToken, code: '123456' }).expect(401);
+  const normalLogin = await request(app).post('/api/auth/login').send({ email: 'reset2fa@test.local', password: 'password123' }).expect(200);
+  assert.equal(normalLogin.body.requiresTwoFactor, undefined);
 });

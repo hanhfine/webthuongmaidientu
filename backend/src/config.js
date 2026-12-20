@@ -60,6 +60,51 @@ function parseLocalOllamaBaseUrl(raw) {
   return parsed.origin;
 }
 
+// Kiểm tra URL http/https tùy chọn (dùng cho GOOGLE_CALLBACK_URL nếu cấu hình cứng)
+function parseOptionalHttpUrl(raw, name) {
+  const value = raw === undefined ? '' : String(raw).trim();
+  if (!value) {
+    return '';
+  }
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`${name} must be a valid URL, got "${raw}"`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`${name} must use http or https, got "${raw}"`);
+  }
+  return value.replace(/\/+$/, '');
+}
+
+// Đọc danh sách origin hợp lệ được phép nhận callback Google OAuth (chống Host header poisoning)
+function parseGoogleAllowedOrigins(raw) {
+  const defaults = [
+    'http://localhost:3000',
+    'https://localhost:3000',
+    'http://127.0.0.1:3000',
+  ];
+  const rawList = raw ? String(raw).split(',').map((item) => item.trim()).filter(Boolean) : defaults;
+  const origins = [];
+
+  for (const item of rawList) {
+    let parsed;
+    try {
+      parsed = new URL(item);
+    } catch {
+      throw new Error(`GOOGLE_ALLOWED_ORIGINS contains invalid URL "${item}"`);
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error(`GOOGLE_ALLOWED_ORIGINS must use http or https, got "${item}"`);
+    }
+    if (!origins.includes(parsed.origin)) {
+      origins.push(parsed.origin);
+    }
+  }
+  return origins;
+}
+
 export function loadConfig(env) {
   const isDevLike = env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
   const jwtSecret = typeof env.JWT_SECRET === 'string' ? env.JWT_SECRET.trim() : '';
@@ -132,6 +177,13 @@ export function loadConfig(env) {
       retentionDays: parsePositiveInt(env.CHAT_RETENTION_DAYS, 30, 'CHAT_RETENTION_DAYS'),
       cleanupIntervalMs: parsePositiveInt(env.CHAT_CLEANUP_INTERVAL_MS, 86400000, 'CHAT_CLEANUP_INTERVAL_MS'),
       cleanupBatchSize: parsePositiveInt(env.CHAT_CLEANUP_BATCH_SIZE, 100, 'CHAT_CLEANUP_BATCH_SIZE'),
+    },
+    // Cấu hình Google OAuth 2.0 (tùy chọn; kích hoạt nút Google thật khi đủ clientId & clientSecret)
+    google: {
+      clientId: env.GOOGLE_CLIENT_ID ? String(env.GOOGLE_CLIENT_ID).trim() : '',
+      clientSecret: env.GOOGLE_CLIENT_SECRET ? String(env.GOOGLE_CLIENT_SECRET).trim() : '',
+      callbackUrl: parseOptionalHttpUrl(env.GOOGLE_CALLBACK_URL, 'GOOGLE_CALLBACK_URL'),
+      allowedOrigins: parseGoogleAllowedOrigins(env.GOOGLE_ALLOWED_ORIGINS),
     },
   };
 }

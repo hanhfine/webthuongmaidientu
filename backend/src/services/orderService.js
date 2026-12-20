@@ -231,7 +231,14 @@ async function page(filter, { page: pageNo = 1, pageSize = 10 } = {}) {
   return { items, total, page: pageNo, pageSize };
 }
 
-export const listMine = (userId, opts) => page({ userId }, opts);
+// Lọc danh sách đơn của khách hàng theo trạng thái nếu có
+export function listMine(userId, { status, ...opts } = {}) {
+  const filter = { userId };
+  if (status) {
+    filter.status = status;
+  }
+  return page(filter, opts);
+}
 
 // Áp dụng cùng bộ lọc cho tổng số đơn và trang kết quả.
 export function listAll({ status, q, ...opts } = {}) {

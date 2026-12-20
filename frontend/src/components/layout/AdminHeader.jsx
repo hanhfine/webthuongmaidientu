@@ -38,9 +38,9 @@ export default function AdminHeader({ pendingOrdersCount = 0, onAddProductClick 
   return (
     <header className="sticky top-0 z-40 bg-admin-surface border-b border-admin-border transition-colors">
       <div className="max-w-7xl mx-auto px-4 sm:px-6">
-        <div className="flex items-center justify-between gap-3 h-16">
+        <div className="flex items-center justify-between gap-2 sm:gap-3 h-16">
           {/* Left: Brand & Top Horizontal Navigation Tabs */}
-          <div className="flex items-center gap-3 xl:gap-5 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-3 xl:gap-5 min-w-0">
             <button
               type="button"
               onClick={() => setMobileNavOpen((prev) => !prev)}
@@ -96,7 +96,7 @@ export default function AdminHeader({ pendingOrdersCount = 0, onAddProductClick 
           </div>
 
           {/* Right: Actions, Notifications & Store Profile */}
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             <Link
               href="/"
               target="_blank"
@@ -107,10 +107,10 @@ export default function AdminHeader({ pendingOrdersCount = 0, onAddProductClick 
               <ExternalLink className="w-3.5 h-3.5 shrink-0" />
             </Link>
 
-            {/* Liên kết nhanh tới trang cài đặt 2FA cho tài khoản quản trị */}
+            {/* Ẩn biểu tượng 2FA trên màn hình nhỏ để tránh đè logo TechStore */}
             <Link
-              href="/security"
-              className="relative w-9 h-9 rounded-full text-admin-muted hover:bg-admin-hover hover:text-brand-green transition-colors flex items-center justify-center shrink-0 cursor-pointer"
+              href="/profile?tab=security"
+              className="hidden sm:flex relative w-9 h-9 rounded-full text-admin-muted hover:bg-admin-hover hover:text-brand-green transition-colors items-center justify-center shrink-0 cursor-pointer"
               aria-label="Bảo mật 2FA"
               title="Cài đặt bảo mật 2FA"
             >
@@ -133,7 +133,8 @@ export default function AdminHeader({ pendingOrdersCount = 0, onAddProductClick 
               <button
                 type="button"
                 onClick={onAddProductClick}
-                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-brand-green hover:bg-brand-green-dark text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3.5 rounded-xl bg-brand-green hover:bg-brand-green-dark text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                aria-label="Thêm sản phẩm"
               >
                 <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden sm:inline">Thêm sản phẩm</span>
@@ -141,27 +142,35 @@ export default function AdminHeader({ pendingOrdersCount = 0, onAddProductClick 
             ) : (
               <Link
                 href="/admin/products?new=1"
-                className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-brand-green hover:bg-brand-green-dark text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-1.5 h-9 px-2.5 sm:px-3.5 rounded-xl bg-brand-green hover:bg-brand-green-dark text-white text-xs font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                aria-label="Thêm sản phẩm"
               >
                 <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span className="hidden sm:inline">Thêm sản phẩm</span>
               </Link>
             )}
 
-            <div className="flex items-center gap-2 pl-2 border-l border-admin-border shrink-0">
-              <div className="w-8 h-8 rounded-full bg-admin-tint text-brand-green font-black text-xs flex items-center justify-center shrink-0">
-                {user?.fullName?.charAt(0).toUpperCase() || 'A'}
-              </div>
-              <div className="hidden lg:block text-left">
-                <p className="text-xs font-bold text-brand-green leading-tight truncate max-w-[140px]">
-                  {user?.fullName || 'Quản trị viên'}
-                </p>
-                <p className="text-xs text-admin-muted leading-tight whitespace-nowrap truncate max-w-[140px]">
-                  {user?.fullName && user.fullName !== 'Quản trị viên'
-                    ? 'Quản trị viên'
-                    : user?.email || 'Hệ thống quản trị'}
-                </p>
-              </div>
+            <div className="flex items-center gap-1.5 sm:gap-2 pl-1.5 sm:pl-2 border-l border-admin-border shrink-0">
+              {/* Bấm vào avatar hoặc tên admin để mở trang tài khoản & bảo mật */}
+              <Link
+                href="/profile"
+                title="Tài khoản của tôi"
+                className="flex items-center gap-2 rounded-lg hover:bg-admin-hover px-1 py-0.5 transition-colors cursor-pointer"
+              >
+                <div className="w-8 h-8 rounded-full bg-admin-tint text-brand-green font-black text-xs flex items-center justify-center shrink-0">
+                  {user?.fullName?.charAt(0).toUpperCase() || 'A'}
+                </div>
+                <div className="hidden lg:block text-left">
+                  <p className="text-xs font-bold text-brand-green leading-tight truncate max-w-[140px]">
+                    {user?.fullName || 'Quản trị viên'}
+                  </p>
+                  <p className="text-xs text-admin-muted leading-tight whitespace-nowrap truncate max-w-[140px]">
+                    {user?.fullName && user.fullName !== 'Quản trị viên'
+                      ? 'Quản trị viên'
+                      : user?.email || 'Hệ thống quản trị'}
+                  </p>
+                </div>
+              </Link>
 
               <button
                 type="button"
@@ -203,6 +212,23 @@ export default function AdminHeader({ pendingOrdersCount = 0, onAddProductClick 
                 </Link>
               );
             })}
+            {/* Bổ sung lối tắt tài khoản và cửa hàng trên menu mobile */}
+            <Link
+              href="/profile"
+              onClick={() => setMobileNavOpen(false)}
+              className="px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 text-brand-green hover:bg-admin-hover"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>Tài khoản &amp; 2FA</span>
+            </Link>
+            <Link
+              href="/"
+              onClick={() => setMobileNavOpen(false)}
+              className="px-3 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 text-admin-muted hover:bg-admin-hover"
+            >
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+              <span>Xem cửa hàng</span>
+            </Link>
           </nav>
         )}
       </div>

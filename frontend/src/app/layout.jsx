@@ -9,7 +9,7 @@ export const metadata = {
 
 export default function RootLayout({ children }) {
   return (
-    <html lang="vi">
+    <html lang="vi" suppressHydrationWarning>
       <body className="min-h-screen flex flex-col bg-[#fafafa] text-neutral-900 antialiased" suppressHydrationWarning>
         <AppProviders>
           <LayoutShell>{children}</LayoutShell>

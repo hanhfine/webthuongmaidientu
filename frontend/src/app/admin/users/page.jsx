@@ -6,6 +6,8 @@ import {
   Lock,
   Unlock,
   ShieldCheck,
+  ShieldOff,
+  Loader2,
 } from 'lucide-react';
 import { formatDate } from '@/lib/format';
 import { useAuth } from '@/context/AuthContext';
@@ -22,6 +24,8 @@ export default function AdminUsersPage() {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
   const [togglingId, setTogglingId] = useState(null);
+  const [confirmReset2faId, setConfirmReset2faId] = useState(null);
+  const [resetting2faId, setResetting2faId] = useState(null);
 
   const loadUsers = useCallback(async (targetPage = page, q = searchQuery) => {
     try {
@@ -77,6 +81,31 @@ export default function AdminUsersPage() {
     }
   };
 
+  // Quản trị viên đặt lại 2FA cho tài khoản người dùng sau khi xác nhận 2 bước tại chỗ
+  const handleResetTwoFactor = async (targetUser) => {
+    const uid = targetUser.id;
+    if (!uid) {
+      toast.error('Không xác định được ID tài khoản');
+      return;
+    }
+    if (uid === currentUser?.id) {
+      toast.error('Không thể tự đặt lại 2FA của chính bạn qua trang quản trị');
+      return;
+    }
+
+    try {
+      setResetting2faId(uid);
+      await api.post(`/api/admin/users/${uid}/reset-2fa`);
+      toast.success(`Đã đặt lại 2FA cho tài khoản "${targetUser.email}"`);
+      setConfirmReset2faId(null);
+      loadUsers(page, searchQuery);
+    } catch (err) {
+      toast.error(err.message || 'Không thể đặt lại 2FA cho người dùng');
+    } finally {
+      setResetting2faId(null);
+    }
+  };
+
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
@@ -115,32 +144,35 @@ export default function AdminUsersPage() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs text-brand-green">
+          <table className="w-full min-w-[820px] text-left text-xs text-brand-green">
             <thead className="bg-admin-surface border-b border-admin-soft text-xs font-bold text-admin-muted uppercase tracking-wider">
               <tr>
-                <th className="py-3.5 px-6 whitespace-nowrap">Tài khoản</th>
+                <th className="py-3.5 px-4 sm:px-6 whitespace-nowrap">Tài khoản</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Liên hệ</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Vai trò</th>
+                <th className="py-3.5 px-4 whitespace-nowrap">Bảo mật 2FA</th>
                 <th className="py-3.5 px-4 whitespace-nowrap">Ngày tham gia</th>
-                <th className="py-3.5 px-6 text-right whitespace-nowrap">Trạng thái</th>
+                <th className="py-3.5 px-4 sm:px-6 text-right whitespace-nowrap">Trạng thái</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-admin-soft">
               {loading ? (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-admin-muted">
+                  <td colSpan={6} className="py-12 text-center text-admin-muted">
                     Đang tải danh sách người dùng...
                   </td>
                 </tr>
               ) : users.length > 0 ? (
                 users.map((u) => {
-                  const uid = u.id || u._id;
+                  const uid = u.id;
                   const isCurrent = uid === currentUser?.id;
                   const isToggling = togglingId === uid;
+                  const isConfirmingReset = confirmReset2faId === uid;
+                  const isResetting = resetting2faId === uid;
 
                   return (
                     <tr key={uid} className="hover:bg-admin-surface transition-colors">
-                      <td className="py-4 px-6">
+                      <td className="py-4 px-4 sm:px-6">
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="w-9 h-9 rounded-full bg-admin-soft text-brand-green font-bold text-xs flex items-center justify-center shrink-0">
                             {u.fullName?.charAt(0).toUpperCase() || u.email.charAt(0).toUpperCase()}
@@ -181,11 +213,58 @@ export default function AdminUsersPage() {
                         </span>
                       </td>
 
+                      <td className="py-4 px-4">
+                        {u.twoFactorEnabled ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-semibold whitespace-nowrap bg-emerald-50 text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                              <ShieldCheck className="w-3 h-3 shrink-0" aria-hidden="true" />
+                              Đã bật
+                            </span>
+                            {!isCurrent && (
+                              isConfirmingReset ? (
+                                <span className="inline-flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    disabled={isResetting}
+                                    onClick={() => handleResetTwoFactor(u)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-600 text-white hover:bg-rose-700 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                                  >
+                                    {isResetting && <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />}
+                                    Xác nhận
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={isResetting}
+                                    onClick={() => setConfirmReset2faId(null)}
+                                    className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-neutral-100 text-neutral-700 hover:bg-neutral-200 cursor-pointer whitespace-nowrap"
+                                  >
+                                    Hủy
+                                  </button>
+                                </span>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmReset2faId(uid)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold text-rose-700 bg-rose-50 hover:bg-rose-100 ring-1 ring-inset ring-rose-200 transition-colors cursor-pointer whitespace-nowrap"
+                                >
+                                  <ShieldOff className="w-3 h-3 shrink-0" aria-hidden="true" />
+                                  Đặt lại 2FA
+                                </button>
+                              )
+                            )}
+                          </div>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-medium whitespace-nowrap bg-neutral-100 text-neutral-500">
+                            Chưa bật
+                          </span>
+                        )}
+                      </td>
+
                       <td className="py-4 px-4 text-admin-muted tabular-nums whitespace-nowrap">
                         {formatDate(u.createdAt) || '—'}
                       </td>
 
-                      <td className="py-4 px-6 text-right">
+                      <td className="py-4 px-4 sm:px-6 text-right">
                         <button
                           type="button"
                           disabled={isCurrent || isToggling}
@@ -212,7 +291,7 @@ export default function AdminUsersPage() {
                 })
               ) : (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-admin-muted">
+                  <td colSpan={6} className="py-12 text-center text-admin-muted">
                     Không tìm thấy tài khoản người dùng nào.
                   </td>
                 </tr>

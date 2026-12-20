@@ -2,7 +2,16 @@
 const rawBackendUrl = (process.env.BACKEND_URL || 'http://localhost:4000').trim().replace(/\/+$/, '');
 const backendUrl = /^https?:\/\//i.test(rawBackendUrl) ? rawBackendUrl : `https://${rawBackendUrl}`;
 
+const extraDevOrigins = (process.env.ALLOWED_DEV_ORIGINS || '')
+  .split(',')
+  .map((item) => item.trim())
+  .filter(Boolean);
+
 const nextConfig = {
+  // Cho phép domain cục bộ và domain bổ sung từ biến môi trường ALLOWED_DEV_ORIGINS khi chạy dev
+  allowedDevOrigins: Array.from(
+    new Set(['localhost', '127.0.0.1', ...extraDevOrigins]),
+  ),
   async rewrites() {
     return [
       {

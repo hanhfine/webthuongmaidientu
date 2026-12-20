@@ -1,3 +1,55 @@
+// Chuyển phản hồi lỗi HTTP (đặc biệt trang HTML 502/503/504 từ proxy) thành thông báo tiếng Việt thân thiện
+function resolveErrorMessage(status, contentType, data, statusText) {
+  const errorData = typeof data === 'object' && data !== null ? data : {};
+  if (typeof errorData.message === 'string' && errorData.message.trim()) {
+    return errorData.message.trim();
+  }
+
+  const isHtmlContentType = Boolean(contentType && contentType.toLowerCase().includes('text/html'));
+  const isHtmlBody =
+    typeof data === 'string' && /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(data);
+  const isHtml = isHtmlContentType || isHtmlBody;
+  const isGatewayError = status === 502 || status === 503 || status === 504;
+
+  // Không trả raw HTML hoặc chuỗi quá dài trực tiếp ra giao diện người dùng
+  if (isHtml || isGatewayError) {
+    if (isGatewayError) {
+      return `Máy chủ đang khởi động lại hoặc tạm gián đoạn (mã ${status}). Vui lòng thử lại sau vài giây.`;
+    }
+    if (status >= 500) {
+      return `Hệ thống đang gặp sự cố tạm thời (mã ${status}). Vui lòng thử lại sau.`;
+    }
+    if (status === 429) {
+      return 'Bạn thao tác quá nhanh. Vui lòng chờ một lát rồi thử lại.';
+    }
+    if (status === 401) {
+      return 'Phiên đăng nhập đã hết hạn. Vui lòng đăng nhập lại.';
+    }
+    if (status === 403) {
+      return 'Bạn không có quyền thực hiện thao tác này.';
+    }
+    if (status === 404) {
+      return 'Không tìm thấy dữ liệu yêu cầu.';
+    }
+    return `Yêu cầu không thành công (mã ${status}). Vui lòng thử lại.`;
+  }
+
+  if (typeof data === 'string') {
+    const trimmed = data.trim();
+    if (trimmed && trimmed.length <= 240) {
+      return trimmed;
+    }
+    if (trimmed.length > 240) {
+      if (status >= 500) {
+        return `Hệ thống đang gặp sự cố tạm thời (mã ${status}). Vui lòng thử lại sau.`;
+      }
+      return `Yêu cầu không thành công (mã ${status}). Vui lòng thử lại.`;
+    }
+  }
+
+  return statusText || 'Yêu cầu không thành công';
+}
+
 /**
  * Custom Error class for API responses
  */
@@ -67,11 +119,15 @@ async function request(endpoint, options = {}) {
 
   if (!response.ok) {
     const errorData = typeof data === 'object' && data !== null ? data : {};
-    const textMessage = typeof data === 'string' && data.trim() ? data.trim() : null;
+    const friendlyMessage = resolveErrorMessage(response.status, contentType, data, response.statusText);
+    const fallbackCode =
+      response.status === 502 || response.status === 503 || response.status === 504
+        ? 'GATEWAY_ERROR'
+        : 'UNKNOWN_ERROR';
     throw new ApiError(
       response.status,
-      errorData.code || 'UNKNOWN_ERROR',
-      errorData.message || textMessage || response.statusText || 'Yêu cầu không thành công',
+      errorData.code || fallbackCode,
+      friendlyMessage,
       errorData.fieldErrors || null
     );
   }

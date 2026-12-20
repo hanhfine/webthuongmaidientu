@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { config } from '../config.js';
+import { getGoogleConfig, isGoogleOAuthConfigured } from '../lib/googleOAuth.js';
 import authRoutes from './auth.routes.js';
 import cartRoutes from './cart.routes.js';
 import categoryRoutes from './category.routes.js';
@@ -16,7 +17,12 @@ import chatRoutes from './chat.routes.js';
 const router = Router();
 
 router.get('/health', (req, res) => res.json({ ok: true }));
-router.get('/config', (req, res) => res.json({ shippingFee: config.shippingFee, bank: config.bank }));
+// Trả về cấu hình công khai cho FE (gồm trạng thái bật/tắt đăng nhập Google OAuth)
+router.get('/config', (req, res) => res.json({
+  shippingFee: config.shippingFee,
+  bank: config.bank,
+  googleOAuthEnabled: isGoogleOAuthConfigured(getGoogleConfig(req)),
+}));
 router.use(authRoutes);
 router.use(categoryRoutes);
 router.use(imageRoutes);

@@ -131,3 +131,26 @@ test('[OWASP A01 - Chống IDOR] API payment-status chặn chưa đăng nhập (
   assert.equal(resSuccess.status, 200);
   assert.equal(resSuccess.body.paymentStatus, 'pending');
 });
+
+// Kiểm thử bộ lọc trạng thái đơn hàng ở endpoint /api/orders của khách hàng
+test('Khách lọc danh sách đơn theo query status chính xác (pending, cancelled, tất cả)', async () => {
+  const { agent, user } = await loginAs();
+  const product = await createProduct({ stock: 10 });
+  const pendingOrder = await placeOrder(user, [[product, 1]]);
+  const cancelledOrder = await placeOrder(user, [[product, 1]]);
+
+  await agent.post(`/api/orders/${cancelledOrder._id}/cancel`).expect(200);
+
+  const onlyPending = await agent.get('/api/orders?status=pending').expect(200);
+  assert.equal(onlyPending.body.total, 1);
+  assert.equal(onlyPending.body.items[0]._id, String(pendingOrder._id));
+  assert.equal(onlyPending.body.items[0].status, 'pending');
+
+  const onlyCancelled = await agent.get('/api/orders?status=cancelled').expect(200);
+  assert.equal(onlyCancelled.body.total, 1);
+  assert.equal(onlyCancelled.body.items[0]._id, String(cancelledOrder._id));
+  assert.equal(onlyCancelled.body.items[0].status, 'cancelled');
+
+  const allOrders = await agent.get('/api/orders').expect(200);
+  assert.equal(allOrders.body.total, 2);
+});

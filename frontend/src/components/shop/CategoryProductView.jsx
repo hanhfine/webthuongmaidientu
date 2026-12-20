@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useMemo, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { 
   Filter, 
@@ -21,12 +21,13 @@ const CATEGORY_CONFIGS = {
     categoryTitle: 'Điện Thoại & Smartphone Flagship',
     categorySubtitle: 'Các dòng iPhone, Galaxy, Xiaomi chính hãng VN/A mới nhất với ưu đãi trả chậm 0% và thu cũ đổi mới trợ giá cao',
     seriesPills: [
-      { label: 'Tất cả', value: '' },
-      { label: 'Apple iPhone', value: 'iPhone' },
-      { label: 'Samsung Galaxy', value: 'Galaxy' },
-      { label: 'Oppo Series', value: 'Oppo' },
-      { label: 'Realme Series', value: 'Realme' },
-      { label: 'Vivo Series', value: 'Vivo' },
+      { label: 'Tất cả', brand: '' },
+      { label: 'Apple iPhone', brand: 'Apple' },
+      { label: 'Samsung Galaxy', brand: 'Samsung' },
+      { label: 'Xiaomi', brand: 'Xiaomi' },
+      { label: 'Oppo Series', brand: 'Oppo' },
+      { label: 'Realme Series', brand: 'Realme' },
+      { label: 'Vivo Series', brand: 'Vivo' },
     ],
     storageOptions: ['128GB', '256GB', '512GB', '1TB'],
     slides: [
@@ -63,12 +64,13 @@ const CATEGORY_CONFIGS = {
     categoryTitle: 'Laptop & Máy Tính Bảng Cao Cấp',
     categorySubtitle: 'MacBook, Dell XPS, ASUS Zenbook, ThinkPad chính hãng phục vụ học tập, đồ họa và công việc đỉnh cao',
     seriesPills: [
-      { label: 'Tất cả', value: '' },
-      { label: 'MacBook Pro', value: 'MacBook' },
-      { label: 'Dell XPS', value: 'Dell' },
-      { label: 'ASUS Zenbook', value: 'Asus' },
-      { label: 'iPad & Galaxy Tab', value: 'Tab' },
-      { label: 'Màn hình Samsung & Acer', value: 'Inch' },
+      { label: 'Tất cả', brand: '' },
+      { label: 'Apple MacBook & iPad', brand: 'Apple' },
+      { label: 'Dell XPS', brand: 'Dell' },
+      { label: 'ASUS', brand: 'Asus' },
+      { label: 'Lenovo', brand: 'Lenovo' },
+      { label: 'Samsung', brand: 'Samsung' },
+      { label: 'Acer', brand: 'Acer' },
     ],
     storageOptions: ['256GB SSD', '512GB SSD', '1TB SSD', '2TB SSD'],
     slides: [
@@ -96,11 +98,14 @@ const CATEGORY_CONFIGS = {
     categoryTitle: 'Phụ Kiện Công Nghệ & Âm Thanh',
     categorySubtitle: 'Hệ sinh thái tai nghe không dây, sạc nhanh GaN, bàn phím cơ và phụ kiện bảo vệ cao cấp',
     seriesPills: [
-      { label: 'Tất cả', value: '' },
-      { label: 'AirPods & Beats', value: 'Air' },
-      { label: 'Ổ cứng SSD & HDD', value: 'SSD' },
-      { label: 'WD Gaming & Elements', value: 'WD' },
-      { label: 'Apple Watch & MagSafe', value: 'Apple' },
+      { label: 'Tất cả', brand: '' },
+      { label: 'Apple', brand: 'Apple' },
+      { label: 'Anker', brand: 'Anker' },
+      { label: 'Samsung', brand: 'Samsung' },
+      { label: 'Sony', brand: 'Sony' },
+      { label: 'Keychron', brand: 'Keychron' },
+      { label: 'Logitech', brand: 'Logitech' },
+      { label: 'WD', brand: 'WD' },
     ],
     storageOptions: [],
     slides: [
@@ -125,6 +130,34 @@ const CATEGORY_CONFIGS = {
     ],
   },
 };
+
+// Danh sách hãng sản xuất dùng chung cho bộ lọc dropdown
+const BRAND_OPTIONS = [
+  'Apple',
+  'Samsung',
+  'Xiaomi',
+  'Oppo',
+  'Realme',
+  'Vivo',
+  'Google',
+  'Sony',
+  'Dell',
+  'Asus',
+  'Lenovo',
+  'Acer',
+  'LG',
+  'HP',
+  'MSI',
+  'Huawei',
+  'Anker',
+  'Keychron',
+  'Logitech',
+  'WD',
+  'Beats',
+  'Amazon',
+  'SanDisk',
+  'Silicon Power',
+];
 
 // Valid backend sort query params
 const SORT_ITEMS = [
@@ -170,7 +203,6 @@ export default function CategoryProductView({
   const [isHovered, setIsHovered] = useState(false);
 
   // Filter & inline keyword search states
-  const [activeSeries, setActiveSeries] = useState('');
   const [filterDrawerOpen, setFilterDrawerOpen] = useState(false);
   const [searchInput, setSearchInput] = useState(currentQuery || '');
 
@@ -178,9 +210,8 @@ export default function CategoryProductView({
     setSearchInput(currentQuery || '');
   }, [currentQuery]);
 
-  // Reset local series filter & carousel slide when switching category
+  // Đặt lại slide banner khi chuyển sang danh mục khác
   useEffect(() => {
-    setActiveSeries('');
     setCurrentSlide(0);
   }, [categorySlug]);
 
@@ -207,15 +238,10 @@ export default function CategoryProductView({
     return () => clearInterval(interval);
   }, [isHovered, nextSlide, slides.length]);
 
-  // Filter products by selected series
-  const displayedProducts = useMemo(() => {
-    if (!activeSeries) return products;
-    return products.filter((p) => {
-      const matchName = (p.name || '').toLowerCase().includes(activeSeries.toLowerCase());
-      const matchBrand = (p.brand || '').toLowerCase().includes(activeSeries.toLowerCase());
-      return matchName || matchBrand;
-    });
-  }, [products, activeSeries]);
+  // Chuẩn hóa giá trị brand trên URL cho khớp không phân biệt hoa/thường với option dropdown
+  const normalizedBrandValue = currentBrand
+    ? BRAND_OPTIONS.find((item) => item.toLowerCase() === currentBrand.toLowerCase()) || currentBrand
+    : '';
 
   const activeSlideData = slides[currentSlide] || slides[0];
 
@@ -411,14 +437,16 @@ export default function CategoryProductView({
             )}
           </button>
 
-          {/* Series Pills (Tất cả, Apple iPhone, v.v.) */}
-          {config.seriesPills.map((sp) => {
-            const isSelected = activeSeries === sp.value;
+          {/* Các chip lọc hãng gọi trực tiếp backend khi ở danh mục xác định */}
+          {isCategoryKnown && config.seriesPills.map((sp) => {
+            const isSelected = sp.brand === ''
+              ? !currentBrand
+              : currentBrand.toLowerCase() === sp.brand.toLowerCase();
             return (
               <button
                 key={sp.label}
                 type="button"
-                onClick={() => setActiveSeries(isSelected && sp.value !== '' ? '' : sp.value)}
+                onClick={() => updateFilters({ brand: isSelected && sp.brand !== '' ? '' : sp.brand })}
                 className={`px-4 py-2 rounded-full text-xs font-bold transition-colors border shrink-0 cursor-pointer ${
                   isSelected
                     ? 'bg-neutral-900 text-white border-neutral-900 shadow-sm'
@@ -493,30 +521,19 @@ export default function CategoryProductView({
               <div className="relative">
                 <select
                   id="category-brand-filter"
-                  value={currentBrand}
+                  value={normalizedBrandValue}
                   onChange={(e) => updateFilters({ brand: e.target.value })}
                   className="w-full appearance-none bg-white text-xs font-semibold text-neutral-800 pl-3.5 pr-9 py-2.5 rounded-xl border border-neutral-300 focus:outline-none focus:ring-2 focus:ring-brand-blue cursor-pointer"
                 >
                   <option value="">Tất cả thương hiệu</option>
-                  <option value="Apple">Apple</option>
-                  <option value="Samsung">Samsung</option>
-                  <option value="Xiaomi">Xiaomi</option>
-                  <option value="Dell">Dell</option>
-                  <option value="ASUS">ASUS</option>
-                  <option value="Lenovo">Lenovo</option>
-                  <option value="Huawei">Huawei</option>
-                  <option value="Oppo">Oppo</option>
-                  <option value="Realme">Realme</option>
-                  <option value="Vivo">Vivo</option>
-                  <option value="Beats">Beats</option>
-                  <option value="Amazon">Amazon</option>
-                  <option value="Acer">Acer</option>
-                  <option value="WD">WD</option>
-                  <option value="SanDisk">SanDisk</option>
-                  <option value="Silicon Power">Silicon Power</option>
-                  <option value="Keychron">Keychron</option>
-                  <option value="Anker">Anker</option>
-                  <option value="Logitech">Logitech</option>
+                  {BRAND_OPTIONS.map((brandName) => (
+                    <option key={brandName} value={brandName}>
+                      {brandName === 'Asus' ? 'ASUS' : brandName}
+                    </option>
+                  ))}
+                  {normalizedBrandValue && !BRAND_OPTIONS.includes(normalizedBrandValue) && (
+                    <option value={normalizedBrandValue}>{normalizedBrandValue}</option>
+                  )}
                 </select>
                 <ChevronDown className="w-4 h-4 text-neutral-500 pointer-events-none absolute right-3 top-1/2 -translate-y-1/2" />
               </div>
@@ -527,7 +544,6 @@ export default function CategoryProductView({
               <button
                 type="button"
                 onClick={() => {
-                  setActiveSeries('');
                   resetFilters();
                   setFilterDrawerOpen(false);
                 }}
@@ -567,7 +583,7 @@ export default function CategoryProductView({
         </div>
 
         <span className="text-neutral-600 font-semibold tabular-nums">
-          {displayedProducts.length} sản phẩm
+          {total} sản phẩm
         </span>
       </div>
 
@@ -587,7 +603,7 @@ export default function CategoryProductView({
             </div>
           ))}
         </div>
-      ) : displayedProducts.length === 0 ? (
+      ) : products.length === 0 ? (
         <div className="text-center py-16 bg-white rounded-3xl border border-neutral-200/80 p-8 space-y-4">
           <div className="w-16 h-16 mx-auto rounded-full bg-neutral-100 flex items-center justify-center text-neutral-500">
             <ShoppingBag className="w-8 h-8" />
@@ -601,7 +617,6 @@ export default function CategoryProductView({
           <button
             type="button"
             onClick={() => {
-              setActiveSeries('');
               resetFilters();
             }}
             className="px-5 py-2.5 rounded-full bg-brand-blue text-white text-xs font-bold hover:bg-brand-blue-hover transition-colors inline-flex items-center gap-2 cursor-pointer"
@@ -613,7 +628,7 @@ export default function CategoryProductView({
       ) : (
         <>
           <div className="grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-3 xl:grid-cols-4">
-            {displayedProducts.map((p) => (
+            {products.map((p) => (
               <ProductCard key={p._id} product={p} />
             ))}
           </div>

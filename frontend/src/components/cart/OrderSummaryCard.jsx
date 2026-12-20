@@ -55,7 +55,7 @@ export default function OrderSummaryCard({
   return (
     <div className="rounded-3xl p-6 sm:p-7 bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 shadow-sm space-y-6 sticky top-24">
       <h3 className="text-lg font-bold text-neutral-900 dark:text-white">
-        Bản tóm tắt đơn hàng
+        Bảng tóm tắt đơn hàng
       </h3>
 
       {/* Voucher Input Box */}

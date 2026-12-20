@@ -13,6 +13,8 @@ import {
   AlertCircle,
   ArrowLeft,
   ShoppingBag,
+  Star,
+  Plus,
 } from 'lucide-react';
 import OrderSummaryCard from '@/components/cart/OrderSummaryCard';
 import { useAuth } from '@/context/AuthContext';
@@ -21,12 +23,41 @@ import { useToast } from '@/context/ToastContext';
 import { formatVND } from '@/lib/format';
 import api from '@/lib/api';
 
+const MAX_SAVED_ADDRESSES = 5;
+const SAFE_NAME_REGEX = /^[a-zA-Z0-9\sÀ-ỹ\.\-]+$/;
+const SAFE_ADDRESS_REGEX = /^[a-zA-Z0-9\sÀ-ỹ,.\/\-#\(\)]+$/;
+const SAFE_LABEL_REGEX = /^[a-zA-Z0-9\sÀ-ỹ.,\-\/\(\)]+$/;
+const SQLI_OR_XSS_DETECT = /['";<>\\]|--|\/\*|\*\//;
+const VN_PHONE_REGEX = /^(?:0|\+?84)[0-9]{9}$/;
+
+// Khung xương tải trang thanh toán 2 cột khớp bố cục thực tế
+function CheckoutSkeleton() {
+  return (
+    <div className="max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 py-8" aria-busy="true" aria-label="Đang tải thông tin thanh toán">
+      <div className="flex items-center justify-between gap-4 mb-8">
+        <div className="space-y-2">
+          <div className="h-8 w-60 rounded-lg bg-neutral-200/80 dark:bg-neutral-800 animate-pulse" />
+          <div className="h-4 w-72 max-w-full rounded-md bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+        </div>
+        <div className="h-4 w-28 rounded-md bg-neutral-100 dark:bg-neutral-800 animate-pulse" />
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <div className="lg:col-span-7 space-y-6">
+          <div className="h-72 rounded-3xl bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+          <div className="h-56 rounded-3xl bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+        </div>
+        <div className="lg:col-span-5 h-80 rounded-3xl bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+      </div>
+    </div>
+  );
+}
+
 const makeRequestKey = () =>
   `order_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
 
 export default function CheckoutPage() {
   const router = useRouter();
-  const { user, isAdmin, loading: authLoading } = useAuth();
+  const { user, isAdmin, loading: authLoading, refreshUser } = useAuth();
   const {
     cart,
     refreshCart,
@@ -37,9 +68,13 @@ export default function CheckoutPage() {
   } = useCart();
   const toast = useToast();
 
+  const savedAddresses = Array.isArray(user?.addresses) ? user.addresses : [];
+  const [selectedAddressId, setSelectedAddressId] = useState('custom');
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
   const [address, setAddress] = useState('');
+  const [saveToAddressBook, setSaveToAddressBook] = useState(false);
+  const [newAddressLabel, setNewAddressLabel] = useState('Nhà riêng');
   const [paymentMethod, setPaymentMethod] = useState('cod');
   const [honeypot, setHoneypot] = useState('');
 
@@ -48,14 +83,44 @@ export default function CheckoutPage() {
   const [fieldErrors, setFieldErrors] = useState({});
 
   const requestKeyRef = useRef(makeRequestKey());
+  const hasInitializedAddressRef = useRef(false);
 
-  // Auto pre-fill from user profile
+  // Chỉ tự điền địa chỉ mặc định (hoặc họ tên/SĐT hồ sơ) một lần khi nạp xong phiên
   useEffect(() => {
-    if (user) {
-      if (user.fullName) setFullName(user.fullName);
-      if (user.phone) setPhone(user.phone);
+    if (!user || hasInitializedAddressRef.current) return;
+    hasInitializedAddressRef.current = true;
+    const list = Array.isArray(user.addresses) ? user.addresses : [];
+    if (list.length > 0) {
+      const defaultItem = list.find((item) => item.isDefault) || list[0];
+      setSelectedAddressId(defaultItem.id);
+      setFullName(defaultItem.fullName || '');
+      setPhone(defaultItem.phone || '');
+      setAddress(defaultItem.address || '');
+      return;
     }
+    setSelectedAddressId('custom');
+    if (user.fullName) setFullName(user.fullName);
+    if (user.phone) setPhone(user.phone);
   }, [user]);
+
+  // Điền nhanh thông tin khi chọn một địa chỉ đã lưu trong sổ địa chỉ
+  const handleSelectSavedAddress = (item) => {
+    setSelectedAddressId(item.id);
+    setFullName(item.fullName || '');
+    setPhone(item.phone || '');
+    setAddress(item.address || '');
+    setSaveToAddressBook(false);
+    setError('');
+  };
+
+  // Chuyển sang chế độ nhập tay địa chỉ giao hàng khác
+  const handleSelectCustomAddress = () => {
+    setSelectedAddressId('custom');
+    setFullName(user?.fullName || '');
+    setPhone(user?.phone || '');
+    setAddress('');
+    setError('');
+  };
 
   const items = cart?.items || [];
   const subtotal = cart?.subtotal || 0;
@@ -73,26 +138,27 @@ export default function CheckoutPage() {
     setError('');
     setFieldErrors({});
 
-    const SQLI_OR_XSS_DETECT = /['";<>\\]|--|\/\*|\*\//;
-    const VN_PHONE_REGEX = /^(?:0|\+?84)[0-9]{9}$/;
+    const trimmedName = fullName.trim();
+    const trimmedPhone = phone.trim();
+    const trimmedAddress = address.trim();
 
-    if (!fullName.trim() || fullName.trim().length < 2) {
+    if (!trimmedName || trimmedName.length < 2) {
       setError('Vui lòng nhập họ tên người nhận hàng (tối thiểu 2 ký tự)');
       return;
     }
-    if (SQLI_OR_XSS_DETECT.test(fullName.trim())) {
+    if (SQLI_OR_XSS_DETECT.test(trimmedName) || !SAFE_NAME_REGEX.test(trimmedName)) {
       setError('Họ và tên chứa ký tự đặc biệt không hợp lệ');
       return;
     }
-    if (!phone.trim() || !VN_PHONE_REGEX.test(phone.trim())) {
+    if (!trimmedPhone || !VN_PHONE_REGEX.test(trimmedPhone)) {
       setError('Vui lòng nhập số điện thoại hợp lệ (10 chữ số, ví dụ: 0912345678)');
       return;
     }
-    if (!address.trim() || address.trim().length < 5) {
+    if (!trimmedAddress || trimmedAddress.length < 5) {
       setError('Vui lòng nhập địa chỉ giao hàng chi tiết (tối thiểu 5 ký tự)');
       return;
     }
-    if (SQLI_OR_XSS_DETECT.test(address.trim())) {
+    if (SQLI_OR_XSS_DETECT.test(trimmedAddress) || !SAFE_ADDRESS_REGEX.test(trimmedAddress)) {
       setError('Địa chỉ chứa ký tự đặc biệt không hợp lệ');
       return;
     }
@@ -111,13 +177,41 @@ export default function CheckoutPage() {
         requestKey: requestKeyRef.current,
         paymentMethod,
         shippingAddress: {
-          fullName: fullName.trim(),
-          phone: phone.trim(),
-          address: address.trim(),
+          fullName: trimmedName,
+          phone: trimmedPhone,
+          address: trimmedAddress,
         },
         promotionCode: appliedPromo?.code || undefined,
         website_url: honeypot,
       });
+
+      // Lưu địa chỉ mới vào sổ địa chỉ nếu người dùng tích chọn (không chặn luồng đặt hàng)
+      if (
+        selectedAddressId === 'custom' &&
+        saveToAddressBook &&
+        savedAddresses.length < MAX_SAVED_ADDRESSES
+      ) {
+        const cleanLabel = newAddressLabel.trim();
+        const validLabel =
+          cleanLabel &&
+          cleanLabel.length <= 30 &&
+          !SQLI_OR_XSS_DETECT.test(cleanLabel) &&
+          SAFE_LABEL_REGEX.test(cleanLabel)
+            ? cleanLabel
+            : '';
+        try {
+          await api.post('/api/auth/addresses', {
+            label: validLabel,
+            fullName: trimmedName,
+            phone: trimmedPhone,
+            address: trimmedAddress,
+            isDefault: savedAddresses.length === 0,
+          });
+          await refreshUser();
+        } catch {
+          // Bỏ qua lỗi lưu sổ địa chỉ để không ảnh hưởng đơn hàng đã tạo thành công
+        }
+      }
 
       removePromo();
       requestKeyRef.current = makeRequestKey();
@@ -134,12 +228,7 @@ export default function CheckoutPage() {
   };
 
   if (authLoading) {
-    return (
-      <div className="max-w-7xl mx-auto px-6 py-20 text-center text-sm text-neutral-400">
-        <div className="w-8 h-8 border-2 border-brand-blue border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-        Đang tải thông tin thanh toán...
-      </div>
-    );
+    return <CheckoutSkeleton />;
   }
 
   if (!user) {
@@ -212,7 +301,7 @@ export default function CheckoutPage() {
   };
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
+    <div className="max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 py-8">
       {/* Top Bar */}
       <div className="flex items-center justify-between mb-8">
         <div>
@@ -271,13 +360,81 @@ export default function CheckoutPage() {
           )}
 
           {/* 1. Recipient Information */}
-          <div className="p-6 sm:p-7 rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 space-y-5">
-            <div className="flex items-center gap-2">
-              <MapPin className="w-5 h-5 text-brand-blue" />
-              <h2 className="text-base font-bold text-neutral-900 dark:text-white">
-                1. Thông tin người nhận hàng
-              </h2>
+          <div className="p-5 sm:p-7 rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <MapPin className="w-5 h-5 text-brand-blue" />
+                <h2 className="text-base font-bold text-neutral-900 dark:text-white">
+                  1. Thông tin người nhận hàng
+                </h2>
+              </div>
+              <Link
+                href="/profile?tab=addresses"
+                className="text-xs font-semibold text-brand-blue hover:underline whitespace-nowrap"
+              >
+                Quản lý sổ địa chỉ
+              </Link>
             </div>
+
+            {/* Bộ chọn nhanh từ sổ địa chỉ đã lưu */}
+            {savedAddresses.length > 0 && (
+              <div className="space-y-2.5">
+                <p className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">
+                  Chọn nhanh địa chỉ đã lưu
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {savedAddresses.map((item) => {
+                    const isSelected = selectedAddressId === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => handleSelectSavedAddress(item)}
+                        className={`text-left p-3.5 rounded-2xl border-2 transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'border-brand-blue bg-blue-50/60 dark:bg-blue-950/30'
+                            : 'border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5 mb-1">
+                          <span className="text-xs font-bold text-neutral-900 dark:text-white truncate">
+                            {item.fullName}
+                          </span>
+                          {item.label && (
+                            <span className="px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
+                              {item.label}
+                            </span>
+                          )}
+                          {item.isDefault && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-blue-100 dark:bg-blue-950 text-brand-blue">
+                              <Star className="w-2.5 h-2.5 fill-current" aria-hidden="true" />
+                              Mặc định
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-neutral-500 tabular-nums">{item.phone}</p>
+                        <p className="text-[11px] text-neutral-600 dark:text-neutral-400 line-clamp-2 mt-0.5">
+                          {item.address}
+                        </p>
+                      </button>
+                    );
+                  })}
+
+                  <button
+                    type="button"
+                    onClick={handleSelectCustomAddress}
+                    className={`text-left p-3.5 rounded-2xl border-2 border-dashed transition-colors flex items-center gap-2 cursor-pointer ${
+                      selectedAddressId === 'custom'
+                        ? 'border-brand-blue bg-blue-50/40 dark:bg-blue-950/20 text-brand-blue'
+                        : 'border-neutral-300 dark:border-neutral-700 text-neutral-600 dark:text-neutral-400 hover:border-neutral-400'
+                    }`}
+                  >
+                    <Plus className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span className="text-xs font-bold">Nhập địa chỉ giao hàng khác</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -294,7 +451,10 @@ export default function CheckoutPage() {
                       required
                       placeholder="Nguyễn Văn A"
                       value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
+                      onChange={(e) => {
+                        setFullName(e.target.value);
+                        if (selectedAddressId !== 'custom') setSelectedAddressId('custom');
+                      }}
                       className="w-full pl-10 pr-3.5 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs sm:text-sm text-neutral-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-blue"
                     />
                   </div>
@@ -313,7 +473,10 @@ export default function CheckoutPage() {
                       required
                       placeholder="0912 345 678"
                       value={phone}
-                      onChange={(e) => setPhone(e.target.value)}
+                      onChange={(e) => {
+                        setPhone(e.target.value);
+                        if (selectedAddressId !== 'custom') setSelectedAddressId('custom');
+                      }}
                       className="w-full pl-10 pr-3.5 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs sm:text-sm text-neutral-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-blue"
                     />
                   </div>
@@ -331,10 +494,44 @@ export default function CheckoutPage() {
                   required
                   placeholder="Số nhà, tên đường, Phường/Xã, Quận/Huyện, Tỉnh/Thành phố..."
                   value={address}
-                  onChange={(e) => setAddress(e.target.value)}
+                  onChange={(e) => {
+                    setAddress(e.target.value);
+                    if (selectedAddressId !== 'custom') setSelectedAddressId('custom');
+                  }}
                   className="w-full p-3.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs sm:text-sm text-neutral-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-blue"
                 />
               </div>
+
+              {/* Tùy chọn lưu địa chỉ nhập tay mới vào sổ địa chỉ */}
+              {selectedAddressId === 'custom' && savedAddresses.length < MAX_SAVED_ADDRESSES && (
+                <div className="pt-1 space-y-2.5">
+                  <label className="inline-flex items-center gap-2.5 text-xs font-medium text-neutral-700 dark:text-neutral-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={saveToAddressBook}
+                      onChange={(e) => setSaveToAddressBook(e.target.checked)}
+                      className="rounded border-neutral-300 text-brand-blue focus:ring-brand-blue"
+                    />
+                    <span>Lưu địa chỉ này vào sổ địa chỉ cho lần mua sau</span>
+                  </label>
+                  {saveToAddressBook && (
+                    <div className="max-w-xs pl-6">
+                      <label htmlFor="checkout-address-label" className="block text-[11px] font-medium text-neutral-500 mb-1">
+                        Nhãn gợi nhớ (tùy chọn)
+                      </label>
+                      <input
+                        id="checkout-address-label"
+                        type="text"
+                        maxLength={30}
+                        value={newAddressLabel}
+                        onChange={(e) => setNewAddressLabel(e.target.value)}
+                        placeholder="Ví dụ: Nhà riêng, Văn phòng"
+                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs text-neutral-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-brand-blue"
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -430,11 +627,16 @@ export default function CheckoutPage() {
                     </p>
                   </div>
 
-                  <div className="flex flex-col items-center justify-center p-3 bg-white rounded-xl text-neutral-900 text-center">
-                    <QrCode className="w-28 h-28 text-neutral-900 mb-1" />
-                    <span className="text-[10px] font-bold text-neutral-600">
-                      Quét mã bằng app ngân hàng
-                    </span>
+                  <div className="flex flex-col items-center justify-center p-4 bg-neutral-800/80 border border-neutral-700 rounded-xl text-center space-y-2">
+                    <div className="w-10 h-10 rounded-xl bg-amber-400/15 text-amber-300 flex items-center justify-center">
+                      <QrCode className="w-5 h-5" aria-hidden="true" />
+                    </div>
+                    <p className="text-xs font-bold text-white">
+                      Mã VietQR động sẽ được tạo sau khi đặt hàng
+                    </p>
+                    <p className="text-[11px] text-neutral-300 leading-relaxed">
+                      Mã QR chính xác kèm số tiền <span className="font-semibold text-white tabular-nums">{formatVND(total)}</span> và nội dung <code className="text-amber-300">DH...</code> sẽ hiển thị ở trang chi tiết đơn hàng.
+                    </p>
                   </div>
                 </div>
               </div>

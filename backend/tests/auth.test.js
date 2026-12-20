@@ -256,3 +256,125 @@ test('Đăng ký giữ tên tiếng Việt và từ chối tên chỉ có thẻ'
   assert.equal(res.body.fullName, 'Nguyễn An');
   await request(app).post('/api/auth/login').send({ email: valid.email, password }).expect(200);
 });
+
+// Kiểm thử đầy đủ luồng CRUD, giới hạn 5, validate bảo mật và chống IDOR cho sổ địa chỉ
+test('Sổ địa chỉ: chặn chưa đăng nhập, tự động đặt mặc định và giới hạn tối đa 5 địa chỉ', async () => {
+  const sample = {
+    label: 'Nhà riêng',
+    fullName: 'Nguyễn Minh An',
+    phone: '0912345678',
+    address: '123 Cầu Giấy, Hà Nội',
+  };
+
+  await request(app).post('/api/auth/addresses').send(sample).expect(401);
+
+  const { agent } = await loginAs();
+  // Địa chỉ đầu tiên tự động thành mặc định
+  const first = await agent.post('/api/auth/addresses').send(sample).expect(201);
+  assert.equal(first.body.addresses.length, 1);
+  assert.equal(first.body.addresses[0].isDefault, true);
+  assert.equal(first.body.addresses[0].label, 'Nhà riêng');
+
+  // Địa chỉ thứ 2 có isDefault: true sẽ thay thế cờ mặc định của địa chỉ đầu
+  const second = await agent.post('/api/auth/addresses').send({
+    ...sample,
+    label: 'Văn phòng',
+    address: '45 Lê Lợi, Quận 1, TP.HCM',
+    isDefault: true,
+  }).expect(201);
+  assert.equal(second.body.addresses.length, 2);
+  assert.equal(second.body.addresses[0].isDefault, false);
+  assert.equal(second.body.addresses[1].isDefault, true);
+
+  // Thêm đủ 5 địa chỉ hợp lệ
+  for (let idx = 3; idx <= 5; idx += 1) {
+    await agent.post('/api/auth/addresses').send({
+      ...sample,
+      label: `Địa chỉ ${idx}`,
+      address: `${idx}0 Nguyễn Huệ, Đà Nẵng`,
+    }).expect(201);
+  }
+
+  // Địa chỉ thứ 6 phải bị chặn với 400 ADDRESS_LIMIT_REACHED
+  const overflow = await agent.post('/api/auth/addresses').send({
+    ...sample,
+    address: '999 Quang Trung, Hà Nội',
+  }).expect(400);
+  assert.equal(overflow.body.code, 'ADDRESS_LIMIT_REACHED');
+});
+
+test('Sổ địa chỉ: từ chối XSS, SQLi, SĐT sai, địa chỉ ngắn và trường ngoài danh sách', async () => {
+  const { agent } = await loginAs();
+  const base = {
+    label: 'Nhà riêng',
+    fullName: 'Nguyễn An',
+    phone: '0912345678',
+    address: '123 Đường Láng, Hà Nội',
+  };
+
+  const invalidPayloads = [
+    { ...base, fullName: '<script>alert(1)</script>' },
+    { ...base, address: '123 Láng; DROP TABLE users;--' },
+    { ...base, address: '<b>123 Đường Láng</b>' },
+    { ...base, label: 'Nhà <img src=x>' },
+    { ...base, phone: '12345' },
+    { ...base, address: 'HN' },
+    { ...base, role: 'admin' },
+  ];
+
+  for (const payload of invalidPayloads) {
+    const res = await agent.post('/api/auth/addresses').send(payload).expect(400);
+    assert.equal(res.body.code, 'VALIDATION');
+  }
+});
+
+test('Sổ địa chỉ: sửa, đặt mặc định, xóa tự đôn mặc định và chống IDOR giữa người dùng', async () => {
+  const userA = await loginAs();
+  const userB = await loginAs();
+
+  const added1 = await userA.agent.post('/api/auth/addresses').send({
+    label: 'Nhà riêng',
+    fullName: 'Khách A1',
+    phone: '0912345678',
+    address: '10 Xuân Thủy, Cầu Giấy, Hà Nội',
+  }).expect(201);
+  const addr1Id = added1.body.addresses[0].id;
+
+  const added2 = await userA.agent.post('/api/auth/addresses').send({
+    label: 'Công ty',
+    fullName: 'Khách A2',
+    phone: '+84987654321',
+    address: '20 Duy Tân, Cầu Giấy, Hà Nội',
+  }).expect(201);
+  const addr2Id = added2.body.addresses[1].id;
+
+  // Cập nhật nội dung địa chỉ 2
+  const edited = await userA.agent.patch(`/api/auth/addresses/${addr2Id}`).send({
+    fullName: 'Khách A2 Mới',
+    label: 'Văn phòng',
+  }).expect(200);
+  const editedItem = edited.body.addresses.find((item) => item.id === addr2Id);
+  assert.equal(editedItem.fullName, 'Khách A2 Mới');
+  assert.equal(editedItem.label, 'Văn phòng');
+
+  // Chuyển mặc định sang địa chỉ 2
+  const defaulted = await userA.agent.patch(`/api/auth/addresses/${addr2Id}/default`).expect(200);
+  assert.equal(defaulted.body.addresses.find((item) => item.id === addr1Id).isDefault, false);
+  assert.equal(defaulted.body.addresses.find((item) => item.id === addr2Id).isDefault, true);
+
+  // Chặn IDOR và ID sai định dạng bằng 404 ADDRESS_NOT_FOUND
+  const badId = await userA.agent.delete('/api/auth/addresses/not-an-id').expect(404);
+  assert.equal(badId.body.code, 'ADDRESS_NOT_FOUND');
+  const idorPatch = await userB.agent.patch(`/api/auth/addresses/${addr2Id}`).send({ label: 'Hack' }).expect(404);
+  assert.equal(idorPatch.body.code, 'ADDRESS_NOT_FOUND');
+  const idorDefault = await userB.agent.patch(`/api/auth/addresses/${addr2Id}/default`).expect(404);
+  assert.equal(idorDefault.body.code, 'ADDRESS_NOT_FOUND');
+  const idorDelete = await userB.agent.delete(`/api/auth/addresses/${addr2Id}`).expect(404);
+  assert.equal(idorDelete.body.code, 'ADDRESS_NOT_FOUND');
+
+  // Xóa địa chỉ đang mặc định (addr2) sẽ tự đôn addr1 thành mặc định
+  const afterDelete = await userA.agent.delete(`/api/auth/addresses/${addr2Id}`).expect(200);
+  assert.equal(afterDelete.body.addresses.length, 1);
+  assert.equal(afterDelete.body.addresses[0].id, addr1Id);
+  assert.equal(afterDelete.body.addresses[0].isDefault, true);
+});

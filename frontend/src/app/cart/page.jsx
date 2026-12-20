@@ -13,6 +13,29 @@ import OrderSummaryCard from '@/components/cart/OrderSummaryCard';
 import { useCart } from '@/context/CartContext';
 import { useAuth } from '@/context/AuthContext';
 
+// Khung xương tải giỏ hàng 2 cột tránh nháy spinner trắng
+function CartSkeleton() {
+  return (
+    <div className="max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 py-8" aria-busy="true" aria-label="Đang tải giỏ hàng">
+      <div className="flex items-center justify-between gap-4 mb-8">
+        <div className="space-y-2">
+          <div className="h-8 w-40 rounded-lg bg-neutral-200/80 dark:bg-neutral-800 animate-pulse" />
+          <div className="h-4 w-56 rounded-md bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+        </div>
+        <div className="h-4 w-32 rounded-md bg-neutral-100 dark:bg-neutral-800 animate-pulse" />
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <div className="lg:col-span-7 space-y-4">
+          {[1, 2].map((i) => (
+            <div key={i} className="h-32 rounded-2xl bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+          ))}
+        </div>
+        <div className="lg:col-span-5 h-72 rounded-3xl bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+      </div>
+    </div>
+  );
+}
+
 export default function CartPage() {
   const { user, isAdmin, loading: authLoading } = useAuth();
   const {
@@ -26,12 +49,7 @@ export default function CartPage() {
   } = useCart();
 
   if (authLoading) {
-    return (
-      <div className="max-w-7xl mx-auto px-6 py-20 text-center text-sm text-neutral-400">
-        <div className="w-8 h-8 border-2 border-brand-blue border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-        Đang tải giỏ hàng...
-      </div>
-    );
+    return <CartSkeleton />;
   }
 
   if (isAdmin) {
@@ -58,7 +76,7 @@ export default function CartPage() {
   const anyUnavailable = items.some((i) => !i.available);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
+    <div className="max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 py-8">
       {/* Breadcrumb / Back Link */}
       <div className="flex items-center justify-between mb-8">
         <div>
@@ -123,7 +141,7 @@ export default function CartPage() {
                         Thanh toán linh hoạt COD hoặc VietQR
                       </p>
                       <p className="text-neutral-600 text-xs">
-                        Áp dụng mã khuyến mãi trực tiếp ở khung tóm tắt bên cạnh
+                        Áp dụng mã khuyến mãi trực tiếp ở khung tóm tắt đơn hàng
                       </p>
                     </div>
                   </div>

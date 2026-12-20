@@ -29,6 +29,11 @@ export const changePasswordSchema = z.object({
   newPassword: z.string().min(8, 'Mật khẩu mới tối thiểu 8 ký tự'),
 }).strict();
 
+// Schema đặt mật khẩu lần đầu cho tài khoản tạo qua Google OAuth
+export const setPasswordSchema = z.object({
+  newPassword: z.string().min(8, 'Mật khẩu mới tối thiểu 8 ký tự'),
+}).strict();
+
 export const loginSchema = z.object({
   email,
   password: z.string().min(1, 'Mật khẩu bắt buộc'),
@@ -40,19 +45,122 @@ const totpCode = z
   .trim()
   .regex(/^\d{6}$/, 'Mã xác thực phải gồm đúng 6 chữ số');
 
+// Kiểm tra định dạng mã dự phòng 10 ký tự (chấp nhận dấu gạch nối hoặc khoảng trắng)
+const recoveryCodeField = z
+  .string()
+  .trim()
+  .transform((value) => value.toUpperCase().replace(/[\s-]+/g, ''))
+  .pipe(
+    z.string().regex(
+      /^[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{10}$/,
+      'Mã dự phòng không đúng định dạng (gồm 10 ký tự)',
+    ),
+  );
+
 // Schema xác nhận bật 2FA sau khi thêm khóa vào ứng dụng xác thực
 export const verifyTwoFactorSetupSchema = z.object({
   code: totpCode,
 });
 
-// Schema xác thực mã 2FA ở bước đăng nhập thứ hai
+// Schema xác thực bước đăng nhập 2FA bằng mã 6 số hoặc một mã dự phòng
 export const verifyTwoFactorLoginSchema = z.object({
   tempToken: z.string().trim().min(1, 'Phiên xác thực 2FA không hợp lệ'),
-  code: totpCode,
-});
+  code: totpCode.optional(),
+  recoveryCode: recoveryCodeField.optional(),
+}).refine(
+  (data) => Boolean(data.code) !== Boolean(data.recoveryCode),
+  { message: 'Vui lòng nhập mã 6 số hoặc một mã dự phòng' },
+);
 
-// Schema tắt 2FA yêu cầu đúng mật khẩu và mã OTP hiện tại
+// Schema tắt 2FA yêu cầu mật khẩu (nếu tài khoản có mật khẩu) và mã OTP hoặc mã dự phòng
 export const disableTwoFactorSchema = z.object({
-  password: z.string().min(1, 'Mật khẩu bắt buộc'),
+  password: z.string().optional(),
+  code: totpCode.optional(),
+  recoveryCode: recoveryCodeField.optional(),
+}).refine(
+  (data) => Boolean(data.code) !== Boolean(data.recoveryCode),
+  { message: 'Vui lòng nhập mã 6 số hoặc một mã dự phòng' },
+);
+
+// Schema tạo lại bộ mã dự phòng mới (yêu cầu mã OTP 6 số hiện tại)
+export const regenerateRecoveryCodesSchema = z.object({
+  password: z.string().optional(),
   code: totpCode,
-});
+}).strict();
+
+// Bộ regex kiểm tra an toàn đồng nhất với validators/order.js cho sổ địa chỉ
+const SAFE_LABEL_REGEX = /^[a-zA-Z0-9\sÀ-ỹ.,\-\/\(\)]+$/;
+const SAFE_NAME_REGEX = /^[a-zA-Z0-9\sÀ-ỹ\.\-]+$/;
+const SQLI_OR_XSS_DETECT = /['";<>\\]|--|\/\*|\*\//;
+const VN_PHONE_REGEX = /^(?:0|\+?84)[0-9]{9}$/;
+const SAFE_ADDRESS_REGEX = /^[a-zA-Z0-9\sÀ-ỹ,.\/\-#\(\)]+$/;
+
+// Kiểm tra nhãn địa chỉ tùy chọn, bỏ qua regex khi chuỗi rỗng
+const addressLabelField = z
+  .string()
+  .trim()
+  .max(30, 'Nhãn địa chỉ tối đa 30 ký tự')
+  .refine(
+    (val) => val === '' || (!SQLI_OR_XSS_DETECT.test(val) && SAFE_LABEL_REGEX.test(val)),
+    { message: 'Nhãn địa chỉ chứa ký tự không hợp lệ' },
+  );
+
+// Kiểm tra họ tên người nhận trước khi làm sạch để từ chối XSS/SQLi
+const addressFullNameField = z
+  .string()
+  .trim()
+  .min(2, 'Họ tên tối thiểu 2 ký tự')
+  .max(100, 'Họ tên tối đa 100 ký tự')
+  .refine(
+    (val) => !SQLI_OR_XSS_DETECT.test(val) && SAFE_NAME_REGEX.test(val),
+    { message: 'Họ và tên không hợp lệ hoặc chứa ký tự đặc biệt bị cấm' },
+  );
+
+// Kiểm tra số điện thoại người nhận đúng chuẩn Việt Nam
+const addressPhoneField = z
+  .string()
+  .trim()
+  .regex(VN_PHONE_REGEX, 'Số điện thoại không đúng định dạng (10 chữ số)');
+
+// Kiểm tra địa chỉ trước khi sanitizeText để không lọt payload XSS/SQLi
+const addressDetailField = z
+  .string()
+  .trim()
+  .min(5, 'Địa chỉ tối thiểu 5 ký tự')
+  .max(250, 'Địa chỉ tối đa 250 ký tự')
+  .refine(
+    (val) => !SQLI_OR_XSS_DETECT.test(val) && SAFE_ADDRESS_REGEX.test(val),
+    { message: 'Địa chỉ chứa ký tự không hợp lệ hoặc chứa mã độc' },
+  )
+  .transform(sanitizeText);
+
+// Schema thêm mới một địa chỉ giao hàng vào sổ địa chỉ cá nhân
+export const createAddressSchema = z
+  .object({
+    label: addressLabelField.optional().default(''),
+    fullName: addressFullNameField,
+    phone: addressPhoneField,
+    address: addressDetailField,
+    isDefault: z.boolean().optional().default(false),
+  })
+  .strict();
+
+// Schema cập nhật một phần thông tin địa chỉ giao hàng đã lưu
+export const updateAddressSchema = z
+  .object({
+    label: addressLabelField.optional(),
+    fullName: addressFullNameField.optional(),
+    phone: addressPhoneField.optional(),
+    address: addressDetailField.optional(),
+    isDefault: z.boolean().optional(),
+  })
+  .strict()
+  .refine(
+    (data) =>
+      data.label !== undefined ||
+      data.fullName !== undefined ||
+      data.phone !== undefined ||
+      data.address !== undefined ||
+      data.isDefault !== undefined,
+    'Cần cập nhật ít nhất một trường',
+  );

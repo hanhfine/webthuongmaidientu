@@ -3,15 +3,14 @@
 import { CheckCircle2, AlertCircle, Info, X } from 'lucide-react';
 
 /**
- * Floating bottom-right toast stack rendered under src/components/ui
- * so Tailwind reliably scans all utility classes.
+ * Hiển thị toast ở góc trên phải để không che nút trợ lý AI góc dưới phải.
  */
 export default function ToastContainer({ toasts = [], onRemove }) {
   if (!toasts.length) return null;
 
   return (
     <div
-      className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-[60] flex flex-col gap-2.5 pointer-events-none max-w-sm w-[calc(100vw-2rem)]"
+      className="fixed top-20 right-4 sm:top-24 sm:right-6 z-[60] flex flex-col gap-2.5 pointer-events-none max-w-sm w-[calc(100vw-2rem)]"
       role="region"
       aria-label="Thông báo hệ thống"
     >

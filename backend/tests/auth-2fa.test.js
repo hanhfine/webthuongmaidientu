@@ -199,3 +199,73 @@ test('Mỗi bước TOTP chỉ cho một yêu cầu thành công', async (t) => 
   const locked = await request(app).post(path).send(next).expect(403);
   assert.equal(locked.headers['set-cookie'], undefined);
 });
+
+// Kiểm thử hủy khóa tạm, 8 mã dự phòng, thu hồi nguyên tử và tạo lại mã dự phòng
+test('[OWASP A07 - 2FA] Hủy thiết lập xóa khóa tạm, cấp 8 mã dự phòng, chống replay và tạo lại mã mới', async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const password = 'password123';
+  const { agent, user } = await loginAs({ password });
+
+  // Khởi tạo rồi bấm hủy phải xóa twoFactorTempSecret và không bật 2FA
+  const abortedSetup = await agent.post('/api/auth/2fa/setup').expect(200);
+  assert.ok((await User.findById(user._id)).twoFactorTempSecret);
+  await agent.post('/api/auth/2fa/cancel-setup').expect(200);
+  const afterCancel = await User.findById(user._id);
+  assert.equal(afterCancel.twoFactorTempSecret, null);
+  assert.equal(afterCancel.twoFactorEnabled, false);
+  await agent.post('/api/auth/2fa/verify-setup').send({ code: generateTotpCode(abortedSetup.body.secret) }).expect(400);
+
+  // Thiết lập lại và kích hoạt 2FA nhận đủ 8 mã dự phòng 1 lần
+  const setupRes = await agent.post('/api/auth/2fa/setup').expect(200);
+  const secret = setupRes.body.secret;
+  const verified = await agent.post('/api/auth/2fa/verify-setup').send({ code: generateTotpCode(secret) }).expect(200);
+  assert.equal(verified.body.twoFactorEnabled, true);
+  assert.equal(verified.body.recoveryCodesRemaining, 8);
+  assert.equal(verified.body.twoFactorRecoveryCodes, undefined);
+  assert.ok(Array.isArray(verified.body.recoveryCodes));
+  assert.equal(verified.body.recoveryCodes.length, 8);
+  assert.match(verified.body.recoveryCodes[0], /^[A-Z2-9]{5}-[A-Z2-9]{5}$/);
+
+  // Đăng nhập bằng mã dự phòng đồng thời 2 request: chỉ đúng 1 request thành công
+  const loginStep1 = await request(app).post('/api/auth/login').send({ email: user.email, password }).expect(200);
+  const firstCode = verified.body.recoveryCodes[0];
+  const race = await Promise.all([
+    request(app).post('/api/auth/2fa/verify-login').send({ tempToken: loginStep1.body.tempToken, recoveryCode: firstCode }),
+    request(app).post('/api/auth/2fa/verify-login').send({ tempToken: loginStep1.body.tempToken, recoveryCode: firstCode }),
+  ]);
+  assert.deepEqual(race.map((r) => r.status).sort(), [200, 401]);
+  assert.equal(race.filter((r) => r.headers['set-cookie']).length, 1);
+
+  const meAfterUse = await agent.get('/api/auth/me').expect(200);
+  assert.equal(meAfterUse.body.recoveryCodesRemaining, 7);
+
+  // Dùng lại chính mã đã tiêu thụ phải bị từ chối 401
+  await request(app)
+    .post('/api/auth/2fa/verify-login')
+    .send({ tempToken: loginStep1.body.tempToken, recoveryCode: firstCode })
+    .expect(401);
+
+  // Tạo lại 8 mã dự phòng mới vô hiệu hóa toàn bộ bộ cũ
+  now += 30_000;
+  const regen = await agent
+    .post('/api/auth/2fa/recovery-codes/regenerate')
+    .send({ password, code: generateTotpCode(secret) })
+    .expect(200);
+  assert.equal(regen.body.recoveryCodes.length, 8);
+  assert.equal(regen.body.recoveryCodesRemaining, 8);
+
+  // Mã cũ (chưa từng dùng) không còn hiệu lực để tắt 2FA
+  await agent
+    .post('/api/auth/2fa/disable')
+    .send({ password, recoveryCode: verified.body.recoveryCodes[1] })
+    .expect(400);
+
+  // Tắt 2FA bằng một mã thuộc bộ mới thành công và xóa sạch mã dự phòng
+  const disabled = await agent
+    .post('/api/auth/2fa/disable')
+    .send({ password, recoveryCode: regen.body.recoveryCodes[0].toLowerCase().replace('-', ' ') })
+    .expect(200);
+  assert.equal(disabled.body.twoFactorEnabled, false);
+  assert.equal(disabled.body.recoveryCodesRemaining, 0);
+});

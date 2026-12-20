@@ -15,13 +15,12 @@ import api from '@/lib/api';
 
 export default function AdminOverviewPage() {
   const [orders, setOrders] = useState([]);
-  const [products, setProducts] = useState([]);
+  const [overview, setOverview] = useState(null);
   const [totalRevenue, setTotalRevenue] = useState(0);
-  const [pendingTotal, setPendingTotal] = useState(0);
-  const [deliveredTotal, setDeliveredTotal] = useState(0);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    // Tải số liệu tổng quan toàn kho từ API thống kê thay vì đếm trên trang 1
     async function loadData() {
       try {
         setLoading(true);
@@ -32,24 +31,18 @@ export default function AdminOverviewPage() {
           day: '2-digit',
         }).format(new Date());
 
-        const [ordersData, productsData, revenueData, pendingRes, confirmedRes, deliveredRes] = await Promise.all([
-          api.get('/api/admin/orders?pageSize=50').catch(() => ({ items: [] })),
-          api.get('/api/admin/products?pageSize=50').catch(() => ({ items: [] })),
+        const [overviewData, revenueData, ordersData] = await Promise.all([
+          api.get('/api/admin/stats/overview').catch(() => null),
           api.get(`/api/admin/stats/revenue?from=2020-01-01&to=${todayVn}`).catch(() => ({ revenue: 0 })),
-          api.get('/api/admin/orders?status=pending&pageSize=1').catch(() => ({ total: 0 })),
-          api.get('/api/admin/orders?status=confirmed&pageSize=1').catch(() => ({ total: 0 })),
-          api.get('/api/admin/orders?status=delivered&pageSize=1').catch(() => ({ total: 0 })),
+          api.get('/api/admin/orders?pageSize=10').catch(() => ({ items: [] })),
         ]);
 
         const orderList = Array.isArray(ordersData) ? ordersData : (ordersData?.items || []);
-        const productList = Array.isArray(productsData) ? productsData : (productsData?.items || []);
-        setOrders(orderList);
-        setProducts(productList);
+        setOverview(overviewData);
         setTotalRevenue(typeof revenueData?.revenue === 'number' ? revenueData.revenue : 0);
-        setPendingTotal((pendingRes?.total || 0) + (confirmedRes?.total || 0));
-        setDeliveredTotal(deliveredRes?.total || 0);
+        setOrders(orderList);
       } catch {
-        // Fallback
+        // Fallback giữ trạng thái mặc định khi mạng gián đoạn
       } finally {
         setLoading(false);
       }
@@ -58,13 +51,12 @@ export default function AdminOverviewPage() {
     loadData();
   }, []);
 
-  // Compute live metrics
-  const ordersToPrepare = pendingTotal;
-  const activeListings = products.filter((p) => p.isActive).length;
-  const lowStockCount = products.filter((p) => p.stock > 0 && p.stock <= 10).length;
-  const deliveredCount = deliveredTotal;
-
-  const totalUnitsOnHand = products.reduce((sum, p) => sum + (p.stock || 0), 0);
+  // Đọc các chỉ số chính xác từ kết quả tổng hợp toàn hệ thống
+  const ordersToPrepare = (overview?.orders?.pending || 0) + (overview?.orders?.confirmed || 0);
+  const activeListings = overview?.products?.active || 0;
+  const lowStockCount = overview?.products?.lowStock || 0;
+  const totalUnitsOnHand = overview?.products?.availableStock || 0;
+  const deliveredCount = overview?.orders?.delivered || 0;
   const storeSales = totalRevenue;
 
   // Prioritize active orders needing action, falling back to recent orders
@@ -127,9 +119,13 @@ export default function AdminOverviewPage() {
             <span className="text-xs font-semibold text-admin-muted-dark block mb-1 whitespace-nowrap">
               Doanh thu thực tế
             </span>
-            <span className="text-xl sm:text-2xl font-black text-white block whitespace-nowrap tabular-nums">
-              {formatVND(storeSales)}
-            </span>
+            {loading ? (
+              <span className="block h-8 w-32 rounded-lg bg-white/15 animate-pulse my-0.5" />
+            ) : (
+              <span className="text-xl sm:text-2xl font-black text-white block whitespace-nowrap tabular-nums">
+                {formatVND(storeSales)}
+              </span>
+            )}
             <span className="text-xs text-admin-tint block mt-0.5 whitespace-nowrap">
               Đơn đã giao & thu tiền
             </span>
@@ -139,9 +135,13 @@ export default function AdminOverviewPage() {
             <span className="text-xs font-semibold text-admin-muted-dark block mb-1 whitespace-nowrap">
               Đơn đang xử lý
             </span>
-            <span className="text-xl sm:text-2xl font-black text-white block whitespace-nowrap tabular-nums">
-              {String(ordersToPrepare).padStart(2, '0')}
-            </span>
+            {loading ? (
+              <span className="block h-8 w-14 rounded-lg bg-white/15 animate-pulse my-0.5" />
+            ) : (
+              <span className="text-xl sm:text-2xl font-black text-white block whitespace-nowrap tabular-nums">
+                {String(ordersToPrepare).padStart(2, '0')}
+              </span>
+            )}
             <span className="text-xs text-admin-tint block mt-0.5 whitespace-nowrap">
               Cần thao tác bước tiếp
             </span>
@@ -151,11 +151,15 @@ export default function AdminOverviewPage() {
             <span className="text-xs font-semibold text-admin-muted-dark block mb-1 whitespace-nowrap">
               Tồn kho sẵn sàng
             </span>
-            <span className="text-xl sm:text-2xl font-black text-white block whitespace-nowrap tabular-nums">
-              {totalUnitsOnHand}
-            </span>
+            {loading ? (
+              <span className="block h-8 w-20 rounded-lg bg-white/15 animate-pulse my-0.5" />
+            ) : (
+              <span className="text-xl sm:text-2xl font-black text-white block whitespace-nowrap tabular-nums">
+                {totalUnitsOnHand}
+              </span>
+            )}
             <span className="text-xs text-admin-tint block mt-0.5 whitespace-nowrap">
-              {lowStockCount} mã cần nhập thêm
+              {loading ? 'Đang tải tồn kho…' : `${lowStockCount} mã cần nhập thêm`}
             </span>
           </div>
         </div>
@@ -171,7 +175,11 @@ export default function AdminOverviewPage() {
             </div>
             <div>
               <p className="text-xs font-semibold text-admin-muted">Đơn cần đóng gói</p>
-              <p className="text-lg font-black text-brand-green tabular-nums">{ordersToPrepare}</p>
+              {loading ? (
+                <div className="h-6 w-10 rounded bg-admin-soft animate-pulse mt-1" />
+              ) : (
+                <p className="text-lg font-black text-brand-green tabular-nums">{ordersToPrepare}</p>
+              )}
             </div>
           </div>
           <span className="text-xs font-semibold text-admin-muted whitespace-nowrap">Chờ xử lý</span>
@@ -185,7 +193,11 @@ export default function AdminOverviewPage() {
             </div>
             <div>
               <p className="text-xs font-semibold text-admin-muted">Sản phẩm đang bán</p>
-              <p className="text-lg font-black text-brand-green tabular-nums">{activeListings}</p>
+              {loading ? (
+                <div className="h-6 w-12 rounded bg-admin-soft animate-pulse mt-1" />
+              ) : (
+                <p className="text-lg font-black text-brand-green tabular-nums">{activeListings}</p>
+              )}
             </div>
           </div>
           <span className="text-xs font-semibold text-admin-muted whitespace-nowrap">Sẵn sàng mua</span>
@@ -199,7 +211,11 @@ export default function AdminOverviewPage() {
             </div>
             <div>
               <p className="text-xs font-semibold text-admin-muted">Cảnh báo tồn kho</p>
-              <p className="text-lg font-black text-brand-green tabular-nums">{lowStockCount}</p>
+              {loading ? (
+                <div className="h-6 w-10 rounded bg-admin-soft animate-pulse mt-1" />
+              ) : (
+                <p className="text-lg font-black text-brand-green tabular-nums">{lowStockCount}</p>
+              )}
             </div>
           </div>
           <span className="text-xs font-semibold text-amber-700 whitespace-nowrap">Cần nhập sớm</span>
@@ -213,7 +229,11 @@ export default function AdminOverviewPage() {
             </div>
             <div>
               <p className="text-xs font-semibold text-admin-muted">Đã giao thành công</p>
-              <p className="text-lg font-black text-brand-green tabular-nums">{deliveredCount}</p>
+              {loading ? (
+                <div className="h-6 w-10 rounded bg-admin-soft animate-pulse mt-1" />
+              ) : (
+                <p className="text-lg font-black text-brand-green tabular-nums">{deliveredCount}</p>
+              )}
             </div>
           </div>
           <span className="text-xs font-semibold text-brand-green-light whitespace-nowrap">Hoàn tất</span>
@@ -254,7 +274,13 @@ export default function AdminOverviewPage() {
 
             {/* List of Orders with Pastel Badges */}
             <div className="divide-y divide-admin-soft">
-              {recentOrders.length > 0 ? (
+              {loading ? (
+                <div className="space-y-3 py-2" aria-busy="true">
+                  {[1, 2, 3, 4].map((row) => (
+                    <div key={row} className="h-12 rounded-xl bg-admin-soft/70 animate-pulse" />
+                  ))}
+                </div>
+              ) : recentOrders.length > 0 ? (
                 recentOrders.map((o) => {
                   const isNew = o.status === 'pending';
                   const isPacking = o.status === 'confirmed';

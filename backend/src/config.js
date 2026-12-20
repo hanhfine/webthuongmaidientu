@@ -34,6 +34,32 @@ function parsePositiveInt(raw, fallback, name) {
   return Number(str);
 }
 
+// Kiểm tra và chuẩn hóa URL Ollama chỉ cho phép máy chủ loopback cục bộ không kèm path/query/hash
+function parseLocalOllamaBaseUrl(raw) {
+  const value = raw === undefined || String(raw).trim() === '' ? 'http://127.0.0.1:11434' : String(raw).trim();
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`OLLAMA_BASE_URL must be a valid URL, got "${raw}"`);
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`OLLAMA_BASE_URL must use http or https, got "${raw}"`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error('OLLAMA_BASE_URL must not contain credentials');
+  }
+  if ((parsed.pathname && parsed.pathname !== '/') || parsed.search || parsed.hash) {
+    throw new Error(`OLLAMA_BASE_URL must not include path, query or hash, got "${raw}"`);
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  const isLoopback = hostname === '127.0.0.1' || hostname === 'localhost' || hostname === '::1' || hostname === '[::1]';
+  if (!isLoopback) {
+    throw new Error(`OLLAMA_BASE_URL must point to a loopback host (127.0.0.1, localhost, ::1), got "${hostname}"`);
+  }
+  return parsed.origin;
+}
+
 export function loadConfig(env) {
   const isDevLike = env.NODE_ENV === 'development' || env.NODE_ENV === 'test';
   const jwtSecret = typeof env.JWT_SECRET === 'string' ? env.JWT_SECRET.trim() : '';
@@ -58,6 +84,12 @@ export function loadConfig(env) {
         .map((ip) => ip.trim())
         .filter(Boolean)
     : [];
+
+  // Kiểm tra nhà cung cấp mô hình chat chỉ chấp nhận ollama cục bộ
+  const chatProvider = env.CHAT_PROVIDER ? String(env.CHAT_PROVIDER).trim().toLowerCase() : 'ollama';
+  if (chatProvider !== 'ollama') {
+    throw new Error(`CHAT_PROVIDER must be "ollama", got "${env.CHAT_PROVIDER}"`);
+  }
 
   return {
     env: env.NODE_ENV ?? 'production',
@@ -89,6 +121,17 @@ export function loadConfig(env) {
       partialGraceMinutes: parsePositiveInt(env.PAYMENT_PARTIAL_GRACE_MINUTES, 30, 'PAYMENT_PARTIAL_GRACE_MINUTES'),
       reconcileIntervalMs: parsePositiveInt(env.RECONCILE_INTERVAL_MS, 300000, 'RECONCILE_INTERVAL_MS'),
       expireIntervalMs: parsePositiveInt(env.EXPIRE_INTERVAL_MS, 60000, 'EXPIRE_INTERVAL_MS'),
+    },
+    // Cấu hình trợ lý mua sắm AI chạy cục bộ qua Ollama và lưu lịch sử hội thoại
+    chat: {
+      enabled: env.CHAT_ENABLED === 'true' || env.CHAT_ENABLED === '1',
+      provider: chatProvider,
+      model: env.CHAT_MODEL ? String(env.CHAT_MODEL).trim() : 'qwen3:4b',
+      timeoutMs: parsePositiveInt(env.CHAT_TIMEOUT_MS, 20000, 'CHAT_TIMEOUT_MS'),
+      ollamaBaseUrl: parseLocalOllamaBaseUrl(env.OLLAMA_BASE_URL),
+      retentionDays: parsePositiveInt(env.CHAT_RETENTION_DAYS, 30, 'CHAT_RETENTION_DAYS'),
+      cleanupIntervalMs: parsePositiveInt(env.CHAT_CLEANUP_INTERVAL_MS, 86400000, 'CHAT_CLEANUP_INTERVAL_MS'),
+      cleanupBatchSize: parsePositiveInt(env.CHAT_CLEANUP_BATCH_SIZE, 100, 'CHAT_CLEANUP_BATCH_SIZE'),
     },
   };
 }

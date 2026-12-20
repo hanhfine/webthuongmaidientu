@@ -4,10 +4,13 @@ import { createApp } from './app.js';
 import { connectDb } from './lib/db.js';
 import { config } from './config.js';
 import { startPaymentWorkers } from './services/sepayService.js';
+import { startChatCleanupWorker } from './services/chatCleanupService.js';
 
 await connectDb();
 const app = createApp();
 const stopWorkers = config.env !== 'test' ? startPaymentWorkers() : () => {};
+// Khởi chạy worker dọn hội thoại hết hạn (chạy kể cả khi CHAT_ENABLED=false)
+const stopChatCleanup = config.env !== 'test' ? startChatCleanupWorker() : () => {};
 
 let server;
 if (config.sslKeyPath && config.sslCertPath && fs.existsSync(config.sslKeyPath) && fs.existsSync(config.sslCertPath)) {
@@ -26,6 +29,7 @@ if (config.sslKeyPath && config.sslCertPath && fs.existsSync(config.sslKeyPath) 
 
 const shutdown = () => {
   stopWorkers();
+  stopChatCleanup();
   server.close(() => process.exit(0));
 };
 process.once('SIGTERM', shutdown);

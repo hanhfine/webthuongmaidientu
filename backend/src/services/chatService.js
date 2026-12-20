@@ -1,0 +1,1259 @@
+// Dịch vụ điều phối trợ lý mua sắm AI (Hybrid RAG 2 bước, lọc PII, giới hạn đồng thời, lưu lịch sử MongoDB cho customer)
+import mongoose from 'mongoose';
+import { AppError } from '../lib/errors.js';
+import { toObjectId } from '../lib/ids.js';
+import { containsSensitiveLeak } from '../middleware/wafDefense.js';
+import { findPublicForAssistant } from './productService.js';
+import { createOllamaAdapter } from './ollamaAdapter.js';
+import { ChatConversation } from '../models/ChatConversation.js';
+import { ChatTurn } from '../models/ChatTurn.js';
+import {
+  computeExpiresAt,
+  computeInputHash,
+  hydrateTurns,
+  sanitizeStoredInput,
+  sanitizeTitle,
+} from './chatConversationService.js';
+import {
+  buildProductCard,
+  compareProducts,
+  extractAllowedSpecs,
+  extractRuleFilters,
+  filterByLaptopSubType,
+  mergeFilters,
+  rankProductsDeterministic,
+  sanitizeDescription,
+} from '../lib/catalogAssistant.js';
+import { extractIntentOutputSchema, rankAndExplainOutputSchema } from '../validators/chatValidator.js';
+
+const MAX_ACTIVE_INFERENCE = 1;
+const MAX_QUEUED_INFERENCE = 4;
+const MIN_STEP2_BUDGET_MS = 4000;
+const MAX_TURNS_PER_CONVERSATION = 100;
+
+const VN_PHONE_REGEX = /(?<!\d)(?:\+84|84|0)[ .-]?(?:3|5|7|8|9)(?:\d[ .-]?){8}(?!\d)/;
+const EMAIL_REGEX = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i;
+const OTP_REGEX = /\b(?:otp|mã\s*xác\s*(?:thực|nhận)|mã\s*otp)\s*[:#-]?\s*\d{4,8}\b/i;
+const ORDER_CODE_REGEX = /(?:\bDH[0-9A-F]{8}\b|\b(?:ORD|DH|ORDER)[-_]?\d{4,}\b)/i;
+
+// Kiểm tra một chuỗi có chứa dữ liệu nhạy cảm hoặc thông tin cá nhân (PII) hay không
+export function containsChatPiiOrSecret(str) {
+  if (typeof str !== 'string' || !str) return false;
+  return (
+    containsSensitiveLeak(str) ||
+    VN_PHONE_REGEX.test(str) ||
+    EMAIL_REGEX.test(str) ||
+    OTP_REGEX.test(str) ||
+    ORDER_CODE_REGEX.test(str)
+  );
+}
+
+// Quét toàn bộ chuỗi đầu vào trong payload chat để chặn rò rỉ PII trước khi xử lý
+function assertNoSensitiveInput(input) {
+  const stringsToCheck = [input.text];
+  const filters = input.guestContext?.filters;
+  if (filters) {
+    if (typeof filters.brand === 'string') stringsToCheck.push(filters.brand);
+    if (typeof filters.q === 'string') stringsToCheck.push(filters.q);
+    if (Array.isArray(filters.excludedBrands)) {
+      stringsToCheck.push(...filters.excludedBrands);
+    }
+    if (Array.isArray(filters.needs)) {
+      stringsToCheck.push(...filters.needs);
+    }
+  }
+
+  for (const val of stringsToCheck) {
+    if (containsChatPiiOrSecret(val)) {
+      throw new AppError(
+        400,
+        'VALIDATION',
+        'Vui lòng không nhập thông tin nhạy cảm như số thẻ, số điện thoại, email, mã OTP hoặc mã đơn hàng.',
+      );
+    }
+  }
+}
+
+// Tạo bộ điều phối hàng đợi suy luận (tối đa 1 đang chạy + 4 chờ, hỗ trợ hủy qua signal)
+export function createInferenceLimiter({ maxActive = MAX_ACTIVE_INFERENCE, maxQueued = MAX_QUEUED_INFERENCE } = {}) {
+  let activeCount = 0;
+  const queue = [];
+
+  // Giải phóng lượt và kích hoạt tác vụ tiếp theo trong hàng đợi
+  function release() {
+    activeCount = Math.max(0, activeCount - 1);
+    while (activeCount < maxActive && queue.length > 0) {
+      const next = queue.shift();
+      if (next.cancelled) continue;
+      if (next.signal && next.onAbort) {
+        next.signal.removeEventListener('abort', next.onAbort);
+      }
+      activeCount += 1;
+      next.resolve();
+      return;
+    }
+  }
+
+  // Tạo lỗi phù hợp theo lý do hủy tín hiệu (hết deadline hay client chủ động dừng)
+  function createAbortError(signal) {
+    const reasonMsg = String(signal?.reason?.message || '');
+    if (reasonMsg === 'CHAT_DEADLINE_EXCEEDED') {
+      return new AppError(504, 'CHAT_TIMEOUT', 'Trợ lý phản hồi quá thời gian cho phép');
+    }
+    return new AppError(499, 'REQUEST_ABORTED', 'Yêu cầu đã bị hủy');
+  }
+
+  // Xin cấp lượt suy luận hoặc báo quá tải 429 kèm thời gian chờ thử lại
+  function acquire(signal) {
+    if (signal?.aborted) {
+      return Promise.reject(createAbortError(signal));
+    }
+    if (activeCount < maxActive) {
+      activeCount += 1;
+      return Promise.resolve();
+    }
+    if (queue.length >= maxQueued) {
+      const err = new AppError(429, 'TOO_MANY_REQUESTS', 'Trợ lý đang bận xử lý nhiều yêu cầu, vui lòng thử lại sau ít giây');
+      err.retryAfterSec = 3;
+      return Promise.reject(err);
+    }
+
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, cancelled: false, signal, onAbort: null };
+      if (signal) {
+        waiter.onAbort = () => {
+          waiter.cancelled = true;
+          const idx = queue.indexOf(waiter);
+          if (idx !== -1) queue.splice(idx, 1);
+          reject(createAbortError(signal));
+        };
+        signal.addEventListener('abort', waiter.onAbort, { once: true });
+      }
+      queue.push(waiter);
+    });
+  }
+
+  return {
+    async run(fn, signal) {
+      await acquire(signal);
+      try {
+        return await fn();
+      } finally {
+        release();
+      }
+    },
+  };
+}
+
+const defaultLimiter = createInferenceLimiter();
+
+// Kết hợp signal từ request HTTP và bộ đếm thời gian tổng timeoutMs
+function createDeadlineController(timeoutMs, externalSignal) {
+  const controller = new AbortController();
+  const startedAt = Date.now();
+  const deadlineAt = startedAt + timeoutMs;
+
+  const timer = setTimeout(() => {
+    controller.abort(new Error('CHAT_DEADLINE_EXCEEDED'));
+  }, timeoutMs);
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal.reason || new Error('CLIENT_ABORTED'));
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason || new Error('CLIENT_ABORTED'));
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    remainingMs: () => Math.max(0, deadlineAt - Date.now()),
+    cleanup: () => {
+      clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+    },
+  };
+}
+
+// Chuẩn bị dữ liệu ứng viên rút gọn để gửi cho bước 2 LLM (không lộ trường tồn kho nội bộ)
+function toLlmCandidate(product) {
+  const { specs } = extractAllowedSpecs(product.specs);
+  return {
+    id: String(product._id),
+    name: sanitizeDescription(product.name, 120),
+    brand: sanitizeDescription(product.brand || '', 60),
+    price: Number(product.price) || 0,
+    available: product.isActive === true && Number(product.stock) > 0,
+    ratingAvg: Number(product.ratingAvg || 0),
+    ratingCount: Number(product.ratingCount || 0),
+    specs,
+    description: sanitizeDescription(product.description || '', 260),
+  };
+}
+
+const NEGATION_KEYWORD_REGEX =
+  /(?:^|[\s,;.!?])(?:trừ|tru|không\s+lấy|khong\s+lay|ngoại\s+trừ|ngoai\s+tru|tránh|tranh|không\s+muốn|khong\s+muon|bỏ\s+hãng|bo\s+hang|không\s+phải|khong\s+phai|bỏ\s+qua|bo\s+qua|loại\s+trừ|loai\s+tru)(?=$|[\s,;.!?])/i;
+
+// Bổ trợ và xác minh kết quả bước 1 từ LLM bằng bộ trích xuất luật và câu gốc
+function supplementExtractedWithRules(llmResult, ruleResult, rawText = '') {
+  const mergedSet = { ...(llmResult?.set || {}) };
+
+  // Chống LLM gán nhầm excludedBrands khi câu gốc không có từ khóa phủ định
+  if (!NEGATION_KEYWORD_REGEX.test(rawText)) {
+    delete mergedSet.excludedBrands;
+  }
+
+  // Chống LLM bịa khoảng giá/RAM từ ví dụ few-shot khi câu gốc không chứa chữ số nào
+  if (!/\d/.test(rawText)) {
+    delete mergedSet.minPrice;
+    delete mergedSet.maxPrice;
+    delete mergedSet.maxPriceExclusive;
+    delete mergedSet.minRamGb;
+  }
+
+  // Loại bỏ giá trị giá vô lý từ LLM (ví dụ hiểu nhầm "15 triệu" thành 1500 ₫)
+  const MIN_PLAUSIBLE_PRICE_VND = 10_000;
+  if (typeof mergedSet.minPrice === 'number' && mergedSet.minPrice < MIN_PLAUSIBLE_PRICE_VND) {
+    delete mergedSet.minPrice;
+  }
+  if (typeof mergedSet.maxPrice === 'number' && mergedSet.maxPrice < MIN_PLAUSIBLE_PRICE_VND) {
+    delete mergedSet.maxPrice;
+    delete mergedSet.maxPriceExclusive;
+  }
+
+  // Chống LLM tự đoán category khi câu gốc chỉ nói chung chung "máy" / "sản phẩm" mà không nêu rõ thiết bị
+  if (!ruleResult.hasExplicitProductHint) {
+    delete mergedSet.category;
+  }
+
+  // Chống LLM tự chép lại needs từ ngữ cảnh cũ khi câu mới không nhắc tới nhu cầu sử dụng nào
+  if (!ruleResult.hasUseCaseMention) {
+    delete mergedSet.needs;
+  }
+
+  // Các trường số/danh mục trích xuất tất định từ bộ luật luôn ưu tiên đè lên phỏng đoán của LLM
+  const RULE_OVERRIDE_KEYS = new Set(['minPrice', 'maxPrice', 'maxPriceExclusive', 'minRamGb', 'category']);
+
+  for (const [key, val] of Object.entries(ruleResult.set || {})) {
+    if (RULE_OVERRIDE_KEYS.has(key) || mergedSet[key] === undefined || mergedSet[key] === null) {
+      mergedSet[key] = val;
+    } else if (key === 'excludedBrands' && Array.isArray(val)) {
+      mergedSet.excludedBrands = Array.from(new Set([...(Array.isArray(mergedSet.excludedBrands) ? mergedSet.excludedBrands : []), ...val]));
+    } else if (key === 'needs' && Array.isArray(val)) {
+      mergedSet.needs = Array.from(new Set([...(Array.isArray(mergedSet.needs) ? mergedSet.needs : []), ...val]));
+    }
+  }
+
+  // Nếu luật nhận diện biên loại trừ "dưới X" thì ưu tiên giữ đúng maxPriceExclusive
+  if (ruleResult.set?.maxPriceExclusive === true && mergedSet.maxPrice === ruleResult.set.maxPrice) {
+    mergedSet.maxPriceExclusive = true;
+  }
+
+  const mergedClear = Array.from(new Set([...(llmResult?.clear || []), ...(ruleResult.clear || [])]));
+  // Xóa khỏi mergedSet mọi khóa đã nằm trong ruleResult.clear (ví dụ "bỏ giới hạn giá")
+  for (const clearedKey of ruleResult.clear || []) {
+    delete mergedSet[clearedKey];
+  }
+
+  const positions =
+    Array.isArray(llmResult?.positions) && llmResult.positions.length > 0
+      ? llmResult.positions
+      : ruleResult.positions || [];
+  const quantity = llmResult?.quantity ?? ruleResult.quantity ?? 1;
+  // Chỉ reset bộ lọc cũ khi chuyển chủ đề mới và không phải câu lọc tiếp/tinh chỉnh
+  const resetFilters = !ruleResult.isRefinement && Boolean(llmResult?.resetFilters || ruleResult.resetFilters);
+
+  return {
+    intent: llmResult?.intent || ruleResult.quickIntent || 'search',
+    set: mergedSet,
+    clear: mergedClear,
+    resetFilters,
+    positions,
+    quantity,
+  };
+}
+
+// Tạo lý do ngắn gọn tất định khi chạy fallback không có bước 2 LLM
+function buildDeterministicReason(product, isTopPick) {
+  const { specs } = extractAllowedSpecs(product.specs);
+  const parts = [];
+  if (specs['Vi xử lý']) parts.push(`Chip ${specs['Vi xử lý']}`);
+  if (specs.RAM) parts.push(`RAM ${specs.RAM}`);
+  if (specs.Pin) parts.push(`Pin ${specs.Pin}`);
+  if (specs['Màn hình'] && parts.length < 2) parts.push(specs['Màn hình']);
+
+  const highlight = parts.slice(0, 2).join(', ');
+  if (isTopPick) {
+    return highlight ? `Lựa chọn nổi bật phù hợp tiêu chí (${highlight}).` : 'Lựa chọn nổi bật phù hợp nhất với tiêu chí của bạn.';
+  }
+  return highlight ? `Đáp ứng tiêu chí tìm kiếm (${highlight}).` : 'Phù hợp với tiêu chí bạn đang tìm.';
+}
+
+// Mô tả ngắn gọn các tiêu chí lọc đang áp dụng để phản hồi rõ khi không có sản phẩm khớp
+function describeActiveFilters(filters = {}) {
+  const parts = [];
+  if (filters.category) parts.push(filters.category);
+  if (filters.brand) parts.push(`hãng ${filters.brand}`);
+  if (Array.isArray(filters.excludedBrands) && filters.excludedBrands.length > 0) {
+    parts.push(`trừ ${filters.excludedBrands.join(', ')}`);
+  }
+  if (typeof filters.minPrice === 'number' && typeof filters.maxPrice === 'number') {
+    parts.push(`từ ${filters.minPrice.toLocaleString('vi-VN')} ₫ đến ${filters.maxPrice.toLocaleString('vi-VN')} ₫`);
+  } else if (typeof filters.maxPrice === 'number') {
+    const prefix = filters.maxPriceExclusive ? 'dưới' : 'tối đa';
+    parts.push(`${prefix} ${filters.maxPrice.toLocaleString('vi-VN')} ₫`);
+  } else if (typeof filters.minPrice === 'number') {
+    parts.push(`từ ${filters.minPrice.toLocaleString('vi-VN')} ₫`);
+  }
+  if (typeof filters.minRamGb === 'number') parts.push(`RAM >= ${filters.minRamGb}GB`);
+  return parts.join(', ');
+}
+
+// Kiểm tra bộ lọc hiện tại đã có ít nhất một tiêu chí cụ thể (giá, hãng, RAM, nhu cầu, sắp xếp, từ khóa hoặc tồn kho) hay chưa
+function hasSpecificSearchPreference(filters = {}) {
+  return (
+    typeof filters.minPrice === 'number' ||
+    typeof filters.maxPrice === 'number' ||
+    Boolean(filters.brand) ||
+    (Array.isArray(filters.excludedBrands) && filters.excludedBrands.length > 0) ||
+    typeof filters.minRamGb === 'number' ||
+    (Array.isArray(filters.needs) && filters.needs.length > 0) ||
+    Boolean(filters.sortBy) ||
+    Boolean(filters.q) ||
+    filters.inStockOnly === true
+  );
+}
+
+// Tạo câu hỏi làm rõ loại thiết bị khi người dùng chưa nêu rõ Điện thoại, Laptop hay Phụ kiện
+function buildAskDeviceReply(filters = {}) {
+  const existingCriteria = describeActiveFilters(filters);
+  if (existingCriteria) {
+    return `Bạn đang muốn tìm điện thoại, laptop hay phụ kiện (${existingCriteria}) ạ? Cho mình biết loại thiết bị để mình lọc đúng mẫu phù hợp nhất nhé.`;
+  }
+  return 'Bạn đang muốn tìm điện thoại, laptop hay phụ kiện ạ? Bạn cho mình biết thêm tầm giá và nhu cầu sử dụng (học tập, làm việc, chơi game, pin trâu...) để mình tư vấn chính xác hơn nhé.';
+}
+
+// Tạo câu hỏi làm rõ nhu cầu và tầm giá khi người dùng mới chỉ nêu tên loại thiết bị chung chung
+function buildAskNeedsReply(category) {
+  if (category === 'Laptop') {
+    return 'Bạn muốn tìm Laptop trong tầm giá khoảng bao nhiêu và dùng cho nhu cầu gì (học tập/văn phòng, lập trình, đồ họa/chơi game, hay ưu tiên hãng nào) để mình chọn mẫu phù hợp nhất nhé?';
+  }
+  if (category === 'Phụ kiện') {
+    return 'Bạn đang cần phụ kiện loại nào (tai nghe, chuột, bàn phím, sạc dự phòng, ổ cứng...) và trong tầm giá khoảng bao nhiêu để mình gợi ý đúng mẫu nhé?';
+  }
+  return 'Bạn muốn tìm Điện thoại trong tầm giá khoảng bao nhiêu và ưu tiên nhu cầu nào (chơi game/cấu hình mạnh, chụp ảnh đẹp, pin trâu, hay thích hãng nào) để mình lọc đúng mẫu cho bạn nhé?';
+}
+
+// Ghi log metadata tối giản phục vụ vận hành (tuyệt đối không ghi nội dung chat, inputHash hay PII)
+function logChatMetadata(meta) {
+  if (process.env.NODE_ENV === 'test') return;
+  console.info('[chat]', JSON.stringify(meta));
+}
+
+// Tạo danh sách ID sản phẩm mục tiêu từ vị trí người dùng nhắc đến (không fallback sai sản phẩm khi vị trí vượt quá danh sách)
+function resolveTargetIdsByPositions(positions, lastShownIds, fallbackProductId) {
+  const shown = Array.isArray(lastShownIds) ? lastShownIds : [];
+  if (Array.isArray(positions) && positions.length > 0) {
+    const picked = [];
+    for (const pos of positions) {
+      const target = shown[pos - 1];
+      if (typeof target !== 'string') {
+        return [];
+      }
+      picked.push(target);
+    }
+    return Array.from(new Set(picked));
+  }
+  if (fallbackProductId) return [fallbackProductId];
+  return shown.slice(0, 3);
+}
+
+// Chạy suy luận Hybrid RAG 2 bước (hoàn toàn ngoài transaction MongoDB)
+async function executeChatInference({
+  input,
+  user,
+  prevFilters,
+  lastShownIds,
+  pageProductId,
+  chatConfig,
+  chatAdapter,
+  limiter,
+  externalSignal,
+  checkedAt,
+}) {
+  const rule = extractRuleFilters(input.text);
+
+  if (rule.quickIntent === 'reset') {
+    return {
+      intent: 'reset',
+      reply: 'Mình đã đặt lại bộ lọc tìm kiếm. Bạn muốn tìm điện thoại, laptop hay phụ kiện nào?',
+      cards: [],
+      comparison: null,
+      cartPreview: null,
+      action: null,
+      degraded: false,
+      errorCode: null,
+      nextFilters: {},
+      nextLastShownIds: [],
+    };
+  }
+
+  if (rule.quickIntent === 'greet') {
+    return {
+      intent: 'greet',
+      reply:
+        'Chào bạn! Mình là trợ lý mua sắm TechStore. Bạn muốn tìm điện thoại, laptop, phụ kiện theo tầm giá hay so sánh sản phẩm nào?',
+      cards: [],
+      comparison: null,
+      cartPreview: null,
+      action: null,
+      degraded: false,
+      errorCode: null,
+      nextFilters: prevFilters,
+      nextLastShownIds: lastShownIds,
+    };
+  }
+
+  if (rule.quickIntent === 'my_orders') {
+    const reply = user
+      ? 'Mình đang mở danh sách đơn hàng gần đây của bạn.'
+      : 'Bạn cần đăng nhập tài khoản khách hàng để xem tình trạng đơn hàng của mình.';
+    return {
+      intent: 'my_orders',
+      reply,
+      cards: [],
+      comparison: null,
+      cartPreview: null,
+      action: { type: 'show_orders', authenticated: Boolean(user) },
+      degraded: false,
+      errorCode: null,
+      nextFilters: prevFilters,
+      nextLastShownIds: lastShownIds,
+    };
+  }
+
+  if (rule.quickIntent === 'policy') {
+    return {
+      intent: 'policy',
+      reply:
+        'Hiện tại mình chưa có nguồn tài liệu chính sách bảo hành/đổi trả/vận chuyển chính thức để xác nhận. Bạn vui lòng kiểm tra trực tiếp trên trang cửa hàng hoặc liên hệ bộ phận hỗ trợ nhé.',
+      cards: [],
+      comparison: null,
+      cartPreview: null,
+      action: null,
+      degraded: false,
+      errorCode: null,
+      nextFilters: prevFilters,
+      nextLastShownIds: lastShownIds,
+    };
+  }
+
+  // Xử lý nhanh yêu cầu thêm vào giỏ khi xác định rõ sản phẩm mục tiêu hoặc hỏi lại khi thiếu vị trí
+  if (rule.quickIntent === 'cart_preview') {
+    const targetIds = resolveTargetIdsByPositions(rule.positions, lastShownIds, pageProductId);
+    if (rule.positions.length > 0 && targetIds.length === 0) {
+      return {
+        intent: 'cart_preview',
+        reply:
+          lastShownIds.length > 0
+            ? `Hiện chỉ có ${lastShownIds.length} sản phẩm trong danh sách vừa gợi ý. Bạn muốn thêm mẫu nào vào giỏ?`
+            : 'Mình chưa thấy sản phẩm nào được gợi ý trước đó. Bạn cho mình biết tên hoặc mẫu muốn thêm vào giỏ nhé.',
+        cards: [],
+        comparison: null,
+        cartPreview: null,
+        action: null,
+        degraded: false,
+        errorCode: null,
+        nextFilters: prevFilters,
+        nextLastShownIds: lastShownIds,
+      };
+    }
+    if (targetIds.length > 0) {
+      const targetId = targetIds[0];
+      const found = await findPublicForAssistant({ productIds: [targetId], limit: 1 });
+      if (found.length > 0) {
+        const product = found[0];
+        const card = buildProductCard(product, { isTopPick: true, reason: 'Sản phẩm bạn chọn để thêm vào giỏ.', checkedAt });
+        const cartPreview = {
+          productId: card.productId,
+          name: card.name,
+          slug: card.slug,
+          price: card.price,
+          available: card.available,
+          image: card.image,
+          quantity: rule.quantity || 1,
+          checkedAt,
+        };
+        return {
+          intent: 'cart_preview',
+          reply: card.available
+            ? `Mình đã chuẩn bị sẵn "${card.name}" (SL: ${cartPreview.quantity}). Bạn kiểm tra lại giá và bấm xác nhận để thêm vào giỏ nhé.`
+            : `Sản phẩm "${card.name}" hiện đang hết hàng nên chưa thể thêm vào giỏ.`,
+          cards: [card],
+          comparison: null,
+          cartPreview,
+          action: null,
+          degraded: false,
+          errorCode: null,
+          nextFilters: prevFilters,
+          nextLastShownIds: lastShownIds.length > 0 ? lastShownIds : [card.productId],
+        };
+      }
+    }
+  }
+
+  // Xử lý nhanh yêu cầu so sánh khi đã có ít nhất 2 sản phẩm mục tiêu trong ngữ cảnh
+  if (rule.quickIntent === 'compare' && lastShownIds.length >= 2) {
+    const targetIds =
+      rule.positions.length >= 2
+        ? resolveTargetIdsByPositions(rule.positions, lastShownIds, null)
+        : lastShownIds.slice(0, 2);
+    if (targetIds.length >= 2) {
+      const found = await findPublicForAssistant({ productIds: targetIds, limit: 3 });
+      const byId = new Map(found.map((p) => [String(p._id), p]));
+      const ordered = targetIds.map((id) => byId.get(id)).filter(Boolean);
+      if (ordered.length >= 2) {
+        const comparison = compareProducts(ordered);
+        const cards = ordered.map((p, idx) =>
+          buildProductCard(p, { isTopPick: idx === 0, reason: buildDeterministicReason(p, idx === 0), checkedAt }),
+        );
+        return {
+          intent: 'compare',
+          reply: `Dưới đây là bảng so sánh chi tiết giữa ${ordered.length} sản phẩm bạn chọn.`,
+          cards,
+          comparison,
+          cartPreview: null,
+          action: null,
+          degraded: false,
+          errorCode: null,
+          nextFilters: prevFilters,
+          nextLastShownIds: ordered.map((p) => String(p._id)),
+        };
+      }
+    }
+  }
+
+  const adapter = chatAdapter || createOllamaAdapter(chatConfig);
+  const deadline = createDeadlineController(chatConfig.timeoutMs, externalSignal);
+  let degraded = false;
+  let errorCode = null;
+
+  try {
+    // Bước 1: gọi LLM trích xuất ý định + bộ lọc, fallback sang bộ luật nếu lỗi
+    let extracted = null;
+    try {
+      const rawStep1 = await limiter.run(
+        () =>
+          adapter.extractIntent({
+            text: input.text,
+            currentFilters: prevFilters,
+            hasLastShown: lastShownIds.length > 0,
+            pageProductId,
+            signal: deadline.signal,
+          }),
+        deadline.signal,
+      );
+      const parsedStep1 = extractIntentOutputSchema.safeParse(rawStep1);
+      if (parsedStep1.success) {
+        extracted = supplementExtractedWithRules(parsedStep1.data, rule, input.text);
+      } else {
+        degraded = true;
+        errorCode = 'STEP1_SCHEMA_INVALID';
+      }
+    } catch (err) {
+      if (externalSignal?.aborted) {
+        throw new AppError(499, 'REQUEST_ABORTED', 'Yêu cầu đã bị hủy');
+      }
+      if (err instanceof AppError && (err.status === 429 || err.status === 499)) {
+        throw err;
+      }
+      if (deadline.remainingMs() <= 0 || err?.code === 'CHAT_TIMEOUT') {
+        throw new AppError(504, 'CHAT_TIMEOUT', 'Trợ lý phản hồi quá thời gian cho phép');
+      }
+      degraded = true;
+      errorCode = err?.code || 'STEP1_FAILED';
+    }
+
+    if (externalSignal?.aborted) {
+      throw new AppError(499, 'REQUEST_ABORTED', 'Yêu cầu đã bị hủy');
+    }
+
+    if (!extracted) {
+      extracted = supplementExtractedWithRules(null, rule, input.text);
+    }
+
+    const intent = extracted.intent;
+
+    if (intent === 'reset') {
+      return {
+        intent: 'reset',
+        reply: 'Mình đã đặt lại bộ lọc tìm kiếm. Bạn muốn tìm sản phẩm nào tiếp theo?',
+        cards: [],
+        comparison: null,
+        cartPreview: null,
+        action: null,
+        degraded,
+        errorCode,
+        nextFilters: {},
+        nextLastShownIds: [],
+      };
+    }
+
+    if (intent === 'my_orders') {
+      return {
+        intent: 'my_orders',
+        reply: user
+          ? 'Mình đang mở danh sách đơn hàng gần đây của bạn.'
+          : 'Bạn cần đăng nhập tài khoản khách hàng để xem tình trạng đơn hàng của mình.',
+        cards: [],
+        comparison: null,
+        cartPreview: null,
+        action: { type: 'show_orders', authenticated: Boolean(user) },
+        degraded,
+        errorCode,
+        nextFilters: prevFilters,
+        nextLastShownIds: lastShownIds,
+      };
+    }
+
+    if (intent === 'policy') {
+      return {
+        intent: 'policy',
+        reply:
+          'Hiện tại mình chưa có nguồn tài liệu chính sách bảo hành/đổi trả/vận chuyển chính thức để xác nhận. Bạn vui lòng liên hệ bộ phận hỗ trợ của cửa hàng nhé.',
+        cards: [],
+        comparison: null,
+        cartPreview: null,
+        action: null,
+        degraded,
+        errorCode,
+        nextFilters: prevFilters,
+        nextLastShownIds: lastShownIds,
+      };
+    }
+
+    if (intent === 'greet' || intent === 'chitchat') {
+      return {
+        intent,
+        reply:
+          'Chào bạn! Mình là trợ lý mua sắm TechStore. Bạn có thể hỏi tìm điện thoại, laptop, phụ kiện theo tầm giá hoặc so sánh các mẫu đang quan tâm nhé.',
+        cards: [],
+        comparison: null,
+        cartPreview: null,
+        action: null,
+        degraded,
+        errorCode,
+        nextFilters: prevFilters,
+        nextLastShownIds: lastShownIds,
+      };
+    }
+
+    if (intent === 'unsupported') {
+      return {
+        intent: 'unsupported',
+        reply:
+          'Mình là trợ lý mua sắm TechStore nên chỉ hỗ trợ tìm kiếm, so sánh điện thoại, laptop, phụ kiện và kiểm tra đơn hàng tại cửa hàng nhé.',
+        cards: [],
+        comparison: null,
+        cartPreview: null,
+        action: null,
+        degraded,
+        errorCode,
+        nextFilters: prevFilters,
+        nextLastShownIds: lastShownIds,
+      };
+    }
+
+    // Xử lý câu hỏi về sản phẩm đang xem (FR06)
+    if (intent === 'product_detail' && (pageProductId || lastShownIds.length > 0)) {
+      const targetId = pageProductId || lastShownIds[0];
+      const found = await findPublicForAssistant({ productIds: [targetId], limit: 1 });
+      if (found.length > 0) {
+        const product = found[0];
+        const card = buildProductCard(product, {
+          isTopPick: true,
+          reason: buildDeterministicReason(product, true),
+          checkedAt,
+        });
+        return {
+          intent: 'product_detail',
+          reply: `Thông tin mới nhất về "${card.name}": giá ${card.price.toLocaleString('vi-VN')} ₫, hiện ${card.available ? 'còn hàng' : 'hết hàng'}.`,
+          cards: [card],
+          comparison: null,
+          cartPreview: null,
+          action: null,
+          degraded,
+          errorCode,
+          nextFilters: prevFilters,
+          nextLastShownIds: [card.productId],
+        };
+      }
+    }
+
+    // Xử lý yêu cầu thêm vào giỏ sau bước 1
+    if (intent === 'cart_preview') {
+      const targetIds = resolveTargetIdsByPositions(extracted.positions, lastShownIds, pageProductId);
+      if (extracted.positions.length > 0 && targetIds.length === 0) {
+        return {
+          intent: 'cart_preview',
+          reply:
+            lastShownIds.length > 0
+              ? `Hiện chỉ có ${lastShownIds.length} sản phẩm trong danh sách vừa gợi ý. Bạn muốn thêm mẫu nào vào giỏ?`
+              : 'Mình chưa xác định được sản phẩm bạn muốn thêm. Bạn hãy nêu tên hoặc tìm sản phẩm trước nhé.',
+          cards: [],
+          comparison: null,
+          cartPreview: null,
+          action: null,
+          degraded,
+          errorCode,
+          nextFilters: prevFilters,
+          nextLastShownIds: lastShownIds,
+        };
+      }
+      if (targetIds.length > 0) {
+        const found = await findPublicForAssistant({ productIds: [targetIds[0]], limit: 1 });
+        if (found.length > 0) {
+          const card = buildProductCard(found[0], {
+            isTopPick: true,
+            reason: 'Sản phẩm bạn chọn để thêm vào giỏ.',
+            checkedAt,
+          });
+          const quantity = extracted.quantity || 1;
+          return {
+            intent: 'cart_preview',
+            reply: card.available
+              ? `Mình đã chuẩn bị sẵn "${card.name}" (SL: ${quantity}). Bạn kiểm tra lại giá và xác nhận để thêm vào giỏ nhé.`
+              : `Sản phẩm "${card.name}" hiện đang hết hàng nên chưa thể thêm vào giỏ.`,
+            cards: [card],
+            comparison: null,
+            cartPreview: {
+              productId: card.productId,
+              name: card.name,
+              slug: card.slug,
+              price: card.price,
+              available: card.available,
+              image: card.image,
+              quantity,
+              checkedAt,
+            },
+            action: null,
+            degraded,
+            errorCode,
+            nextFilters: prevFilters,
+            nextLastShownIds: lastShownIds.length > 0 ? lastShownIds : [card.productId],
+          };
+        }
+      }
+    }
+
+    // Gộp bộ lọc mới với bộ lọc trước đó (tự reset khi chuyển sang chủ đề mới độc lập)
+    const mergedFilters = mergeFilters(prevFilters, extracted.set, extracted.clear, {
+      resetPrevious: Boolean(extracted.resetFilters),
+    });
+
+    // Hỏi lại khách hàng trước khi gợi ý nếu chưa rõ loại thiết bị hoặc chưa nêu nhu cầu/tầm giá
+    if (intent === 'search' || intent === 'recommend') {
+      const missingDevice = !mergedFilters.category && !mergedFilters.brand && !mergedFilters.q;
+      if (missingDevice) {
+        return {
+          intent,
+          reply: buildAskDeviceReply(mergedFilters),
+          cards: [],
+          comparison: null,
+          cartPreview: null,
+          action: null,
+          degraded,
+          errorCode,
+          nextFilters: mergedFilters,
+          nextLastShownIds: [],
+        };
+      }
+
+      const missingNeeds =
+        Boolean(mergedFilters.category) &&
+        !rule.isBroadListing &&
+        !rule.hasUseCaseMention &&
+        !hasSpecificSearchPreference(mergedFilters);
+      if (missingNeeds) {
+        return {
+          intent,
+          reply: buildAskNeedsReply(mergedFilters.category),
+          cards: [],
+          comparison: null,
+          cartPreview: null,
+          action: null,
+          degraded,
+          errorCode,
+          nextFilters: mergedFilters,
+          nextLastShownIds: [],
+        };
+      }
+    }
+
+    // Truy vấn danh mục sản phẩm công khai từ MongoDB theo tiêu chí cứng
+    let products = [];
+    if (intent === 'compare' && lastShownIds.length >= 2) {
+      const targetIds = resolveTargetIdsByPositions(extracted.positions, lastShownIds, null);
+      const idsToLoad = targetIds.length >= 2 ? targetIds : lastShownIds.slice(0, 3);
+      const loaded = await findPublicForAssistant({ productIds: idsToLoad, limit: 3 });
+      const byId = new Map(loaded.map((p) => [String(p._id), p]));
+      products = idsToLoad.map((id) => byId.get(id)).filter(Boolean);
+    } else {
+      // Tìm kiếm và đề xuất chung mặc định chỉ lấy sản phẩm còn hàng
+      const inStockOnly = mergedFilters.inStockOnly !== undefined ? Boolean(mergedFilters.inStockOnly) : true;
+      products = await findPublicForAssistant({
+        category: mergedFilters.category,
+        brand: mergedFilters.brand,
+        excludedBrands: mergedFilters.excludedBrands,
+        minPrice: mergedFilters.minPrice,
+        maxPrice: mergedFilters.maxPrice,
+        maxPriceExclusive: mergedFilters.maxPriceExclusive === true,
+        inStockOnly,
+        q: mergedFilters.q,
+      });
+    }
+
+    // Lọc bổ sung RAM tối thiểu dựa trên specs.RAM (không suy ra từ SSD/Bộ nhớ)
+    if (typeof mergedFilters.minRamGb === 'number') {
+      products = products.filter((p) => {
+        const { ramGb } = extractAllowedSpecs(p.specs);
+        return ramGb !== null && ramGb >= mergedFilters.minRamGb;
+      });
+    }
+
+    // Lọc tách nhóm con Laptop / Tablet / Màn hình để không lọt iPad/Màn hình khi hỏi laptop
+    if (intent !== 'compare' && mergedFilters.category === 'Laptop') {
+      const effectiveSubType = rule.laptopSubType || 'laptop';
+      products = filterByLaptopSubType(products, effectiveSubType);
+    }
+
+    if (products.length === 0) {
+      const filterDesc = describeActiveFilters(mergedFilters);
+      const emptyReply = filterDesc
+        ? `Hiện không tìm thấy sản phẩm nào khớp với tiêu chí (${filterDesc}). Bạn thử nới lỏng tầm giá, đổi hãng hoặc nhắn "reset" để tìm lại nhé.`
+        : 'Hiện không tìm thấy sản phẩm nào khớp hoàn toàn với tiêu chí của bạn. Bạn thử nới lỏng tầm giá hoặc đổi hãng xem nhé.';
+      // Không lưu dính bộ lọc không ra kết quả vào ngữ cảnh để tránh làm kẹt các lượt hỏi tiếp theo
+      const safeNextFilters = lastShownIds.length > 0 ? prevFilters : {};
+      return {
+        intent,
+        reply: emptyReply,
+        cards: [],
+        comparison: null,
+        cartPreview: null,
+        action: null,
+        degraded,
+        errorCode,
+        nextFilters: safeNextFilters,
+        nextLastShownIds: lastShownIds,
+      };
+    }
+
+    // Xếp hạng tất định và rút gọn tối đa 8 ứng viên để gửi sang bước 2 LLM
+    const rankedAll = rankProductsDeterministic(products, mergedFilters);
+    const topCandidates = rankedAll.slice(0, 8);
+    const candidateMap = new Map(topCandidates.map((p) => [String(p._id), p]));
+
+    let selectedProducts = topCandidates.slice(0, 3);
+    let summary =
+      selectedProducts.length === 1
+        ? 'Mình tìm thấy 1 sản phẩm phù hợp nhất với yêu cầu của bạn.'
+        : `Mình tìm thấy ${selectedProducts.length} sản phẩm phù hợp nhất từ danh mục cửa hàng.`;
+    let reasonsById = {};
+    let comparisonNote = null;
+
+    // Bước 2: gọi LLM xếp hạng và giải thích khi có >= 2 ứng viên và còn đủ thời gian
+    const shouldCallStep2 =
+      (intent === 'search' || intent === 'recommend' || intent === 'compare') &&
+      topCandidates.length >= 2 &&
+      deadline.remainingMs() > MIN_STEP2_BUDGET_MS;
+
+    if (shouldCallStep2) {
+      try {
+        const llmCandidates = topCandidates.map(toLlmCandidate);
+        const rawStep2 = await limiter.run(
+          () =>
+            adapter.rankAndExplain({
+              text: input.text,
+              intent,
+              filters: mergedFilters,
+              candidates: llmCandidates,
+              signal: deadline.signal,
+            }),
+          deadline.signal,
+        );
+        const parsedStep2 = rankAndExplainOutputSchema.safeParse(rawStep2);
+        if (!parsedStep2.success) {
+          degraded = true;
+          errorCode = 'STEP2_SCHEMA_INVALID';
+        } else {
+          const { topPickId, orderedIds, summary: rawSummary, reasons, comparisonNote: rawNote } = parsedStep2.data;
+          const reasonKeys = Object.keys(reasons || {});
+          const allReasonKeysValid =
+            reasonKeys.length <= topCandidates.length && reasonKeys.every((id) => candidateMap.has(id));
+          const allIdsValid =
+            candidateMap.has(topPickId) && orderedIds.every((id) => candidateMap.has(id)) && allReasonKeysValid;
+          const dedupedIds = allIdsValid ? Array.from(new Set([topPickId, ...orderedIds])).slice(0, 3) : [];
+          const hasEnoughForCompare = intent !== 'compare' || dedupedIds.length >= 2;
+
+          if (!allIdsValid || !hasEnoughForCompare) {
+            degraded = true;
+            errorCode = !allIdsValid ? 'STEP2_HALLUCINATED_ID' : 'STEP2_COMPARE_TOO_FEW';
+          } else {
+            selectedProducts = dedupedIds.map((id) => candidateMap.get(id)).filter(Boolean);
+            summary = sanitizeDescription(rawSummary, 350) || summary;
+            for (const id of dedupedIds) {
+              if (typeof reasons[id] === 'string' && reasons[id].trim()) {
+                reasonsById[id] = sanitizeDescription(reasons[id], 200);
+              }
+            }
+            if (typeof rawNote === 'string' && rawNote.trim()) {
+              comparisonNote = sanitizeDescription(rawNote, 280);
+            }
+          }
+        }
+      } catch (err) {
+        if (externalSignal?.aborted) {
+          throw new AppError(499, 'REQUEST_ABORTED', 'Yêu cầu đã bị hủy');
+        }
+        if (err instanceof AppError && (err.status === 429 || err.status === 499)) {
+          throw err;
+        }
+        degraded = true;
+        errorCode = err?.code || 'STEP2_FAILED';
+      }
+    }
+
+    // Dựng lại thẻ sản phẩm hoàn toàn từ bản ghi MongoDB thật (chỉ 1 isTopPick: true)
+    const cards = selectedProducts.map((product, index) => {
+      const id = String(product._id);
+      const isTopPick = index === 0;
+      const reason = reasonsById[id] || buildDeterministicReason(product, isTopPick);
+      return buildProductCard(product, { isTopPick, reason, checkedAt });
+    });
+
+    const comparison = intent === 'compare' && selectedProducts.length >= 2 ? compareProducts(selectedProducts) : null;
+    if (comparison && comparisonNote) {
+      comparison.note = comparisonNote;
+    }
+
+    return {
+      intent,
+      reply: summary,
+      cards,
+      comparison,
+      cartPreview: null,
+      action: null,
+      degraded,
+      errorCode,
+      nextFilters: mergedFilters,
+      nextLastShownIds: cards.map((c) => c.productId).slice(0, 3),
+    };
+  } finally {
+    deadline.cleanup();
+  }
+}
+
+// Dựng phản hồi replay cho lượt đã lưu (hydrate thẻ tươi từ DB, không tái tạo cartPreview/action)
+async function buildReplayResponse(existingTurn, conv, checkedAt) {
+  const [hydrated] = await hydrateTurns([existingTurn], checkedAt);
+  return {
+    requestId: existingTurn.requestId,
+    conversationId: String(conv._id),
+    version: conv.version,
+    turnCount: conv.turnCount,
+    title: conv.title,
+    expiresAt: conv.expiresAt instanceof Date ? conv.expiresAt.toISOString() : String(conv.expiresAt),
+    filters: conv.filters || {},
+    lastShownIds: Array.isArray(conv.lastShownIds) ? conv.lastShownIds : [],
+    intent: hydrated.intent,
+    reply: hydrated.reply,
+    cards: hydrated.cards,
+    comparison: hydrated.comparison,
+    cartPreview: null,
+    action: null,
+    degraded: hydrated.degraded,
+    replayed: true,
+    checkedAt,
+  };
+}
+
+// Xử lý một lượt tin nhắn trợ lý mua sắm (stateless cho khách, lưu MongoDB có transaction cho customer)
+export async function processChatMessage(
+  input,
+  { user = null, chatConfig, chatAdapter = null, limiter = defaultLimiter, signal: externalSignal } = {},
+) {
+  const startedAt = Date.now();
+  const checkedAt = new Date().toISOString();
+
+  // Nhánh 1: Khách vãng lai (không đăng nhập)
+  if (!user) {
+    if (input.conversationId !== undefined || input.version !== undefined) {
+      throw new AppError(401, 'UNAUTHENTICATED', 'Cần đăng nhập để sử dụng hội thoại đã lưu');
+    }
+    if (!chatConfig?.enabled) {
+      throw new AppError(503, 'CHAT_UNAVAILABLE', 'Trợ lý mua sắm hiện đang tạm tắt');
+    }
+    assertNoSensitiveInput(input);
+
+    const inference = await executeChatInference({
+      input,
+      user: null,
+      prevFilters: input.guestContext?.filters || {},
+      lastShownIds: input.guestContext?.lastShownIds || [],
+      pageProductId: input.page?.productId || null,
+      chatConfig,
+      chatAdapter,
+      limiter,
+      externalSignal,
+      checkedAt,
+    });
+
+    logChatMetadata({
+      requestId: input.requestId,
+      intent: inference.intent,
+      durationMs: Date.now() - startedAt,
+      errorCode: inference.errorCode,
+      resultCount: inference.cards.length,
+      model: chatConfig.model,
+      degraded: inference.degraded,
+    });
+
+    return {
+      requestId: input.requestId,
+      intent: inference.intent,
+      reply: inference.reply,
+      cards: inference.cards,
+      comparison: inference.comparison,
+      cartPreview: inference.cartPreview,
+      action: inference.action,
+      degraded: inference.degraded,
+      guestContext: {
+        filters: inference.nextFilters,
+        lastShownIds: inference.nextLastShownIds,
+      },
+      checkedAt,
+    };
+  }
+
+  // Nhánh 2: Customer đã đăng nhập (bắt buộc dùng conversationId + version, cấm guestContext)
+  if (input.guestContext !== undefined) {
+    throw new AppError(400, 'VALIDATION', 'Tài khoản đã đăng nhập không được gửi guestContext');
+  }
+  if (input.conversationId === undefined || input.version === undefined) {
+    throw new AppError(400, 'VALIDATION', 'Thiếu conversationId hoặc version cho cuộc trò chuyện đã lưu');
+  }
+  if (!chatConfig?.enabled) {
+    throw new AppError(503, 'CHAT_UNAVAILABLE', 'Trợ lý mua sắm hiện đang tạm tắt');
+  }
+
+  // Quét PII trước khi băm inputHash và trước mọi thao tác DB/model
+  assertNoSensitiveInput(input);
+
+  const inputHash = computeInputHash({
+    text: input.text,
+    page: input.page,
+    version: input.version,
+  });
+
+  const ownerObjId = toObjectId(user.id);
+  const convObjId = toObjectId(input.conversationId);
+  const readNow = new Date();
+
+  // Xác minh hội thoại tồn tại, đúng chủ sở hữu và còn hạn
+  const conv = await ChatConversation.findOne({
+    _id: convObjId,
+    ownerId: ownerObjId,
+    expiresAt: { $gt: readNow },
+  }).lean();
+
+  if (!conv) {
+    throw new AppError(404, 'CONVERSATION_NOT_FOUND', 'Không tìm thấy cuộc trò chuyện');
+  }
+
+  // Kiểm tra idempotency theo (conversationId, ownerId, requestId) trước khi kiểm tra version và turnCount
+  const existingTurn = await ChatTurn.findOne({
+    conversationId: convObjId,
+    ownerId: ownerObjId,
+    requestId: input.requestId,
+  }).lean();
+
+  if (existingTurn) {
+    if (existingTurn.inputHash !== inputHash) {
+      throw new AppError(409, 'REQUEST_CONFLICT', 'requestId đã được sử dụng cho một nội dung khác');
+    }
+    return buildReplayResponse(existingTurn, conv, checkedAt);
+  }
+
+  if (conv.turnCount >= MAX_TURNS_PER_CONVERSATION) {
+    throw new AppError(409, 'TURN_LIMIT', 'Cuộc trò chuyện đã đạt giới hạn 100 lượt. Vui lòng tạo cuộc trò chuyện mới.');
+  }
+  if (conv.version !== input.version) {
+    throw new AppError(409, 'VERSION_CONFLICT', 'Cuộc trò chuyện đã được cập nhật ở phiên khác. Vui lòng tải lại.');
+  }
+
+  // Thực thi suy luận ngoài transaction để không khóa DB khi gọi Ollama
+  const inference = await executeChatInference({
+    input,
+    user,
+    prevFilters: conv.filters || {},
+    lastShownIds: Array.isArray(conv.lastShownIds) ? conv.lastShownIds : [],
+    pageProductId: input.page?.productId || null,
+    chatConfig,
+    chatAdapter,
+    limiter,
+    externalSignal,
+    checkedAt,
+  });
+
+  // Chuẩn bị bản ghi lưu trữ (không lưu dữ liệu đơn hàng cá nhân, giữ nguyên ký tự toán học như "< 15tr")
+  const storedInput = sanitizeStoredInput(input.text);
+  const productIds = inference.cards.map((c) => c.productId).slice(0, 3);
+  const topPickCard = inference.cards.find((c) => c.isTopPick);
+  const reasons = {};
+  for (const card of inference.cards) {
+    if (card.reason) reasons[card.productId] = card.reason;
+  }
+  const storedReplyMessage =
+    inference.intent === 'my_orders'
+      ? 'Mình đang mở danh sách đơn hàng gần đây của bạn.'
+      : inference.reply;
+
+  // Ghi cập nhật hội thoại và lượt mới trong cùng 1 transaction ngắn
+  const session = await mongoose.startSession();
+  let updatedConv = null;
+  let duplicateKey = false;
+
+  try {
+    await session.withTransaction(async () => {
+      const writeNow = new Date();
+      const nextExpiresAt = computeExpiresAt(writeNow, chatConfig.retentionDays);
+      const setPatch = {
+        filters: inference.nextFilters,
+        lastShownIds: inference.nextLastShownIds,
+        expiresAt: nextExpiresAt,
+      };
+      if (conv.turnCount === 0) {
+        setPatch.title = sanitizeTitle(storedInput);
+      }
+
+      updatedConv = await ChatConversation.findOneAndUpdate(
+        {
+          _id: convObjId,
+          ownerId: ownerObjId,
+          version: input.version,
+          turnCount: { $lt: MAX_TURNS_PER_CONVERSATION },
+          expiresAt: { $gt: writeNow },
+        },
+        {
+          $inc: { version: 1, turnCount: 1 },
+          $set: setPatch,
+        },
+        { returnDocument: 'after', session },
+      ).lean();
+
+      // Nếu hội thoại vừa bị xóa, hết hạn hoặc đổi version thì dừng ngay không tạo ChatTurn mồ côi
+      if (!updatedConv) {
+        return;
+      }
+
+      await ChatTurn.create(
+        [
+          {
+            conversationId: convObjId,
+            ownerId: ownerObjId,
+            requestId: input.requestId,
+            inputHash,
+            input: storedInput,
+            intent: inference.intent,
+            productIds,
+            topPickId: topPickCard ? topPickCard.productId : null,
+            replyTemplate: {
+              message: storedReplyMessage,
+              reasons,
+              comparisonNote: inference.comparison?.note || null,
+            },
+            degraded: inference.degraded,
+            createdAt: writeNow,
+          },
+        ],
+        { session },
+      );
+    });
+  } catch (err) {
+    if (err?.code === 11000) {
+      duplicateKey = true;
+      updatedConv = null;
+    } else {
+      throw err;
+    }
+  } finally {
+    await session.endSession();
+  }
+
+  // Phân loại chính xác nguyên nhân khi không thể commit transaction (xóa, replay, conflict, turn limit)
+  if (!updatedConv || duplicateKey) {
+    const latestConv = await ChatConversation.findOne({
+      _id: convObjId,
+      ownerId: ownerObjId,
+      expiresAt: { $gt: new Date() },
+    }).lean();
+
+    if (!latestConv) {
+      throw new AppError(404, 'CONVERSATION_NOT_FOUND', 'Cuộc trò chuyện không còn tồn tại hoặc đã hết hạn');
+    }
+
+    const racedTurn = await ChatTurn.findOne({
+      conversationId: convObjId,
+      ownerId: ownerObjId,
+      requestId: input.requestId,
+    }).lean();
+
+    if (racedTurn) {
+      if (racedTurn.inputHash !== inputHash) {
+        throw new AppError(409, 'REQUEST_CONFLICT', 'requestId đã được sử dụng cho một nội dung khác');
+      }
+      return buildReplayResponse(racedTurn, latestConv, checkedAt);
+    }
+
+    if (latestConv.turnCount >= MAX_TURNS_PER_CONVERSATION) {
+      throw new AppError(409, 'TURN_LIMIT', 'Cuộc trò chuyện đã đạt giới hạn 100 lượt. Vui lòng tạo cuộc trò chuyện mới.');
+    }
+
+    throw new AppError(409, 'VERSION_CONFLICT', 'Cuộc trò chuyện đã được cập nhật ở phiên khác. Vui lòng tải lại.');
+  }
+
+  logChatMetadata({
+    requestId: input.requestId,
+    intent: inference.intent,
+    durationMs: Date.now() - startedAt,
+    errorCode: inference.errorCode,
+    resultCount: inference.cards.length,
+    model: chatConfig.model,
+    degraded: inference.degraded,
+  });
+
+  return {
+    requestId: input.requestId,
+    conversationId: String(updatedConv._id),
+    version: updatedConv.version,
+    turnCount: updatedConv.turnCount,
+    title: updatedConv.title,
+    expiresAt: updatedConv.expiresAt instanceof Date ? updatedConv.expiresAt.toISOString() : String(updatedConv.expiresAt),
+    filters: updatedConv.filters || {},
+    lastShownIds: Array.isArray(updatedConv.lastShownIds) ? updatedConv.lastShownIds : [],
+    intent: inference.intent,
+    reply: inference.reply,
+    cards: inference.cards,
+    comparison: inference.comparison,
+    cartPreview: inference.cartPreview,
+    action: inference.action,
+    degraded: inference.degraded,
+    checkedAt,
+  };
+}

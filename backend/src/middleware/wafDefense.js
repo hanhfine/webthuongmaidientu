@@ -97,9 +97,9 @@ export function creditCardDlpMiddleware(req, res, next) {
   return next();
 }
 
-// Giới hạn từng IP và endpoint trong cửa sổ cố định.
+// Giới hạn từng IP và endpoint trong cửa sổ cố định (hỗ trợ keyGenerator tùy chọn).
 export function createRateLimiter({
-  windowMs = 60_000, max = 20, enabled = true, maxKeys = 10_000, nowFn = Date.now,
+  windowMs = 60_000, max = 20, enabled = true, maxKeys = 10_000, nowFn = Date.now, keyGenerator = null,
 } = {}) {
   // Từ chối cấu hình không thể cấp bộ đếm hợp lệ.
   if (!Number.isSafeInteger(maxKeys) || maxKeys <= 0) {
@@ -110,9 +110,14 @@ export function createRateLimiter({
   // Thu hồi bộ đếm hết hạn trước khi cấp chỗ cho khóa mới.
   return function rateLimitMiddleware(req, res, next) {
     if (!enabled) return next();
-    const baseUrl = req.baseUrl ?? '';
-    const path = (baseUrl + req.path).toLowerCase().replace(/\/+$/, '');
-    const key = `${req.ip || 'unknown'}:${path}`;
+    let key;
+    if (typeof keyGenerator === 'function') {
+      key = String(keyGenerator(req));
+    } else {
+      const baseUrl = req.baseUrl ?? '';
+      const path = (baseUrl + req.path).toLowerCase().replace(/\/+$/, '');
+      key = `${req.ip || 'unknown'}:${path}`;
+    }
     const now = nowFn();
 
     // Cửa sổ có cùng độ dài nên khóa cũ nhất hết hạn trước.

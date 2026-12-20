@@ -13,8 +13,7 @@ import {
   LogOut, 
   Package, 
   LayoutDashboard,
-  ShieldAlert,
-  ShieldCheck
+  ShieldAlert
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useCart } from '@/context/CartContext';
@@ -269,13 +268,22 @@ export default function Header() {
                       </div>
 
                       <div className="py-1">
+                        {/* Liên kết tới Trung tâm tài khoản (Hồ sơ, Mật khẩu & Bảo mật 2FA) */}
+                        <Link
+                          href="/profile"
+                          onClick={() => setUserDropdownOpen(false)}
+                          className="flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                        >
+                          <User className="w-4 h-4 text-neutral-400" aria-hidden="true" />
+                          Tài khoản của tôi
+                        </Link>
                         {isAdmin ? (
                           <Link
                             href="/admin"
                             onClick={() => setUserDropdownOpen(false)}
                             className="flex items-center gap-2.5 px-4 py-2 text-xs font-semibold text-brand-green hover:bg-brand-green-soft/40 transition-colors cursor-pointer"
                           >
-                            <LayoutDashboard className="w-4 h-4 text-brand-green" />
+                            <LayoutDashboard className="w-4 h-4 text-brand-green" aria-hidden="true" />
                             Trang Quản Trị (Seller Studio)
                           </Link>
                         ) : (
@@ -284,19 +292,10 @@ export default function Header() {
                             onClick={() => setUserDropdownOpen(false)}
                             className="flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
                           >
-                            <Package className="w-4 h-4 text-neutral-400" />
+                            <Package className="w-4 h-4 text-neutral-400" aria-hidden="true" />
                             Đơn hàng của tôi
                           </Link>
                         )}
-                        {/* Liên kết tới trang cài đặt bảo mật 2FA */}
-                        <Link
-                          href="/security"
-                          onClick={() => setUserDropdownOpen(false)}
-                          className="flex items-center gap-2.5 px-4 py-2 text-xs font-medium text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
-                        >
-                          <ShieldCheck className="w-4 h-4 text-brand-blue" />
-                          Bảo mật 2FA
-                        </Link>
                       </div>
 
                       <div className="border-t border-neutral-100 dark:border-neutral-800 pt-1 mt-1">
@@ -383,6 +382,14 @@ export default function Header() {
               {user ? (
                 <div className="space-y-3">
                   <p className="text-sm font-semibold">{user.fullName || user.email}</p>
+                  {/* Liên kết Trung tâm tài khoản trên menu di động */}
+                  <Link
+                    href="/profile"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="block text-sm text-neutral-700 dark:text-neutral-300"
+                  >
+                    Tài khoản của tôi
+                  </Link>
                   {isAdmin ? (
                     <Link
                       href="/admin"
@@ -400,13 +407,6 @@ export default function Header() {
                       Đơn hàng của tôi
                     </Link>
                   )}
-                  <Link
-                    href="/security"
-                    onClick={() => setMobileMenuOpen(false)}
-                    className="block text-sm font-medium text-brand-blue"
-                  >
-                    Bảo mật 2FA
-                  </Link>
                   <button
                     onClick={async () => {
                       setMobileMenuOpen(false);

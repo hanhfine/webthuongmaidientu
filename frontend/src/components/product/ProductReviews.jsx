@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { usePathname } from 'next/navigation';
 import { Star, MessageSquare, AlertCircle, CheckCircle2 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
@@ -14,6 +15,7 @@ export default function ProductReviews({
   ratingCount = 0,
   onReviewChange,
 }) {
+  const pathname = usePathname();
   const { user, isCustomer, isAdmin } = useAuth();
   const toast = useToast();
 
@@ -206,7 +208,7 @@ export default function ProductReviews({
               Bạn cần đăng nhập tài khoản khách hàng để có thể đánh giá sản phẩm này.
             </p>
             <Link
-              href="/login"
+              href={pathname ? `/login?redirect=${encodeURIComponent(pathname)}` : '/login'}
               className="inline-block px-5 py-2 rounded-full bg-brand-blue text-white text-xs font-bold hover:bg-brand-blue-hover transition-colors"
             >
               Đăng nhập ngay
@@ -264,8 +266,10 @@ export default function ProductReviews({
             ))}
           </div>
         ) : (
-          <p className="text-xs text-neutral-400 italic">
-            Chưa có đánh giá nào cho sản phẩm này. Hãy là người đầu tiên trải nghiệm và chia sẻ nhận xét!
+          <p className="text-xs text-neutral-500 italic">
+            {ratingCount > 0
+              ? 'Hiện chưa có nhận xét chi tiết hiển thị cho sản phẩm này. Hãy chia sẻ cảm nhận sau khi nhận hàng!'
+              : 'Chưa có đánh giá nào cho sản phẩm này. Hãy là người đầu tiên trải nghiệm và chia sẻ nhận xét!'}
           </p>
         )}
 

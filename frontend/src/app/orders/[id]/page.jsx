@@ -43,6 +43,28 @@ const TIMELINE_STEPS = [
   { key: 'delivered', title: 'Giao hàng thành công', desc: 'Kiện hàng đã được bàn giao cho khách' },
 ];
 
+// Khung xương tải chi tiết đơn hàng tránh nháy spinner trắng
+function OrderDetailSkeleton() {
+  return (
+    <div className="max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 py-8" aria-busy="true" aria-label="Đang tải chi tiết đơn hàng">
+      <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
+        <div className="flex items-center gap-3">
+          <div className="h-8 w-52 rounded-lg bg-neutral-200/80 dark:bg-neutral-800 animate-pulse" />
+          <div className="h-6 w-28 rounded-full bg-neutral-100 dark:bg-neutral-800 animate-pulse" />
+        </div>
+        <div className="h-9 w-28 rounded-xl bg-neutral-100 dark:bg-neutral-800 animate-pulse" />
+      </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+        <div className="lg:col-span-8 space-y-6">
+          <div className="h-44 rounded-3xl bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+          <div className="h-60 rounded-3xl bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+        </div>
+        <div className="lg:col-span-4 h-72 rounded-3xl bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+      </div>
+    </div>
+  );
+}
+
 export default function OrderDetailPage({ params }) {
   const resolvedParams = use(params);
   const orderId = resolvedParams.id;
@@ -308,19 +330,17 @@ export default function OrderDetailPage({ params }) {
   };
 
   if (authLoading || loading) {
-    return (
-      <div className="max-w-7xl mx-auto px-6 py-20 text-center text-sm text-neutral-400">
-        <div className="w-8 h-8 border-2 border-brand-blue border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-        Đang tải thông tin đơn hàng...
-      </div>
-    );
+    return <OrderDetailSkeleton />;
   }
 
   if (!user) {
     return (
-      <div className="max-w-7xl mx-auto px-6 py-20 text-center space-y-2">
+      <div className="max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 py-20 text-center space-y-2">
         <h2 className="text-xl font-bold">Vui lòng đăng nhập để xem chi tiết đơn hàng</h2>
-        <Link href="/login" className="text-sm font-semibold text-brand-blue hover:underline">
+        <Link
+          href={`/login?redirect=${encodeURIComponent(`/orders/${orderId}`)}`}
+          className="text-sm font-semibold text-brand-blue hover:underline"
+        >
           Đăng nhập ngay
         </Link>
       </div>
@@ -350,7 +370,7 @@ export default function OrderDetailPage({ params }) {
   const overpaidAmount = order.paymentInfo?.overpaidAmount ?? order.overpaidAmount ?? 0;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
+    <div className="max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 py-8">
       <div className="flex flex-wrap items-center justify-between gap-4 mb-8">
         <div>
           <div className="flex flex-wrap items-center gap-3">

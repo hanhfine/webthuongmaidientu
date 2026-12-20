@@ -1,7 +1,14 @@
+// Ẩn các khóa siêu dữ liệu nội bộ không phù hợp hiển thị cho khách hàng
+const HIDDEN_SPEC_KEYS = new Set(['Nguồn dữ liệu']);
+
 export default function ProductSpecs({ specs, brand = '' }) {
-  // Use real product specs, or generic official specs if not specified
-  const displaySpecs = specs && Object.keys(specs).length > 0 
-    ? specs 
+  const filteredEntries = specs
+    ? Object.entries(specs).filter(([key]) => !HIDDEN_SPEC_KEYS.has(key))
+    : [];
+
+  // Dùng thông số đã lọc hoặc bộ thông số chính hãng mặc định nếu rỗng
+  const displaySpecs = filteredEntries.length > 0
+    ? Object.fromEntries(filteredEntries)
     : {
         'Thương hiệu': brand || 'Chính Hãng VN/A',
         'Tình trạng': 'Mới 100% nguyên seal',

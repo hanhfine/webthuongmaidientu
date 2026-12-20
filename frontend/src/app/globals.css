@@ -46,6 +46,11 @@
   .border-admin-tint { border-color: var(--admin-tint); }
 }
 
+/* Giữ rãnh thanh cuộn ổn định để tránh giật ngang khi chiều cao nội dung thay đổi */
+html {
+  scrollbar-gutter: stable;
+}
+
 body {
   color: rgb(var(--foreground-rgb));
   background: #fafafa;

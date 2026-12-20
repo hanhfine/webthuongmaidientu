@@ -81,12 +81,12 @@ export default function Footer() {
           {/* Col 3: Bạn Cần Hỗ Trợ? */}
           <div>
             <h4 className="font-bold text-neutral-900 dark:text-white text-sm mb-4">Bạn Cần Hỗ Trợ?</h4>
-            <ul className="space-y-2.5">
-              <li><span className="hover:text-brand-blue transition-colors cursor-pointer">Hướng dẫn sử dụng & Kích hoạt</span></li>
-              <li><span className="hover:text-brand-blue transition-colors cursor-pointer">Chính sách bảo hành chính hãng</span></li>
-              <li><span className="hover:text-brand-blue transition-colors cursor-pointer">Bảng giá linh kiện & sửa chữa</span></li>
-              <li><span className="hover:text-brand-blue transition-colors cursor-pointer">Tra cứu tiến độ sửa chữa</span></li>
-              <li><span className="hover:text-brand-blue transition-colors cursor-pointer">Tư vấn trực tuyến qua Zalo / Hotline</span></li>
+            <ul className="space-y-2.5 text-neutral-500">
+              <li><span>Hướng dẫn sử dụng &amp; Kích hoạt</span></li>
+              <li><span>Chính sách bảo hành chính hãng</span></li>
+              <li><span>Bảng giá linh kiện &amp; sửa chữa</span></li>
+              <li><span>Tra cứu tiến độ sửa chữa</span></li>
+              <li><span>Tư vấn trực tuyến qua Zalo / Hotline</span></li>
             </ul>
           </div>
 
@@ -94,6 +94,7 @@ export default function Footer() {
           <div>
             <h4 className="font-bold text-neutral-900 dark:text-white text-sm mb-4">Tài Khoản</h4>
             <ul className="space-y-2.5">
+              <li><Link href="/profile" className="hover:text-brand-blue transition-colors">Hồ sơ &amp; Sổ địa chỉ</Link></li>
               <li><Link href="/orders" className="hover:text-brand-blue transition-colors">Đơn hàng của tôi</Link></li>
               <li><Link href="/cart" className="hover:text-brand-blue transition-colors">Giỏ hàng mua sắm</Link></li>
               <li><Link href="/login" className="hover:text-brand-blue transition-colors">Đăng nhập tài khoản</Link></li>
@@ -105,11 +106,11 @@ export default function Footer() {
           {/* Col 5: Giới Thiệu & Pháp Lý */}
           <div>
             <h4 className="font-bold text-neutral-900 dark:text-white text-sm mb-4">Giới Thiệu Về Chúng Tôi</h4>
-            <ul className="space-y-2.5">
-              <li><span className="hover:text-brand-blue transition-colors cursor-pointer">Thông tin về TechStore</span></li>
-              <li><span className="hover:text-brand-blue transition-colors cursor-pointer">Bảo mật & Quyền riêng tư</span></li>
-              <li><span className="hover:text-brand-blue transition-colors cursor-pointer">Điều khoản dịch vụ mua sắm</span></li>
-              <li><span className="hover:text-brand-blue transition-colors cursor-pointer">Hệ thống showroom trải nghiệm</span></li>
+            <ul className="space-y-2.5 text-neutral-500">
+              <li><span>Thông tin về TechStore</span></li>
+              <li><span>Bảo mật &amp; Quyền riêng tư</span></li>
+              <li><span>Điều khoản dịch vụ mua sắm</span></li>
+              <li><span>Hệ thống showroom trải nghiệm</span></li>
             </ul>
           </div>
         </div>

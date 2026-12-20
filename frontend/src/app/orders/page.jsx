@@ -21,6 +21,28 @@ const ORDER_TABS = [
   { id: 'cancelled', label: 'Đã hủy' },
 ];
 
+// Khung xương tải danh sách đơn hàng tránh nháy spinner trắng
+function OrdersSkeleton() {
+  return (
+    <div className="max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 py-8" aria-busy="true" aria-label="Đang tải danh sách đơn hàng">
+      <div className="space-y-2 mb-8">
+        <div className="h-8 w-52 rounded-lg bg-neutral-200/80 dark:bg-neutral-800 animate-pulse" />
+        <div className="h-4 w-72 max-w-full rounded-md bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+      </div>
+      <div className="flex gap-2 mb-8">
+        {[1, 2, 3, 4].map((chip) => (
+          <div key={chip} className="h-8 w-24 rounded-full bg-neutral-100 dark:bg-neutral-800 animate-pulse shrink-0" />
+        ))}
+      </div>
+      <div className="space-y-4">
+        {[1, 2, 3].map((row) => (
+          <div key={row} className="h-40 rounded-3xl bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export default function OrdersPage() {
   const { user, isAdmin, loading: authLoading } = useAuth();
   const [orders, setOrders] = useState([]);
@@ -56,19 +78,14 @@ export default function OrdersPage() {
   }, [authLoading, user, isAdmin, page, activeTab]);
 
   if (authLoading) {
-    return (
-      <div className="max-w-7xl mx-auto px-6 py-20 text-center text-sm text-neutral-400">
-        <div className="w-8 h-8 border-2 border-brand-blue border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-        Đang tải danh sách đơn hàng...
-      </div>
-    );
+    return <OrdersSkeleton />;
   }
 
   if (!user) {
     return (
-      <div className="max-w-7xl mx-auto px-6 py-20 text-center">
+      <div className="max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 py-20 text-center">
         <h2 className="text-xl font-bold mb-2">Vui lòng đăng nhập để xem đơn hàng</h2>
-        <Link href="/login" className="text-sm font-semibold text-brand-blue hover:underline">
+        <Link href="/login?redirect=/orders" className="text-sm font-semibold text-brand-blue hover:underline">
           Đăng nhập ngay
         </Link>
       </div>
@@ -92,7 +109,7 @@ export default function OrdersPage() {
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
+    <div className="max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 py-8">
       <div className="mb-8">
         <h1 className="text-2xl sm:text-3xl font-black text-neutral-900 dark:text-white mb-2">
           Đơn Hàng Của Tôi
@@ -143,7 +160,7 @@ export default function OrdersPage() {
               return (
                 <div
                   key={order._id}
-                  className="p-6 rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 space-y-4"
+                  className="p-4 sm:p-6 rounded-3xl bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 space-y-4 overflow-hidden"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-neutral-100 dark:border-neutral-800">
                     <div className="flex items-center gap-3">
@@ -186,15 +203,15 @@ export default function OrdersPage() {
                     ))}
                   </div>
 
-                  <div className="flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-neutral-100 dark:border-neutral-800">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-neutral-100 dark:border-neutral-800">
                     <div className="text-xs text-neutral-500">
                       <span>{getPaymentMethodLabel(order.paymentMethod)}</span>
                       <span className="mx-2">•</span>
                       <span className="tabular-nums">{totalItems} sản phẩm</span>
                     </div>
 
-                    <div className="flex items-center gap-4">
-                      <div className="text-right tabular-nums">
+                    <div className="flex items-center justify-between sm:justify-end gap-3 sm:gap-4 w-full sm:w-auto">
+                      <div className="text-left sm:text-right tabular-nums min-w-0">
                         <span className="text-xs text-neutral-400 block">Tổng thanh toán:</span>
                         <span className="text-base font-black text-brand-blue whitespace-nowrap">
                           {formatVND(order.total)}
@@ -203,7 +220,7 @@ export default function OrdersPage() {
 
                       <Link
                         href={`/orders/${order._id}`}
-                        className="px-5 py-2.5 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-xs font-bold hover:bg-neutral-800 transition-colors flex items-center gap-1"
+                        className="px-4 sm:px-5 py-2.5 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-xs font-bold hover:bg-neutral-800 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
                       >
                         Chi Tiết <ArrowRight className="w-3.5 h-3.5" />
                       </Link>

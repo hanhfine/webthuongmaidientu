@@ -106,9 +106,25 @@ export default function ProductDetailPage({ params }) {
 
   if (loading) {
     return (
-      <div className="max-w-7xl mx-auto px-6 py-20 text-center text-sm text-neutral-400">
-        <div className="w-8 h-8 border-2 border-brand-blue border-t-transparent rounded-full animate-spin mx-auto mb-4" />
-        Đang tải thông tin sản phẩm...
+      <div className="max-w-7xl mx-auto w-full min-w-0 px-4 sm:px-6 py-8" aria-busy="true" aria-label="Đang tải thông tin sản phẩm">
+        <div className="flex items-center gap-2 mb-6">
+          <div className="h-4 w-16 rounded bg-neutral-100 dark:bg-neutral-800 animate-pulse" />
+          <div className="h-4 w-20 rounded bg-neutral-100 dark:bg-neutral-800 animate-pulse" />
+          <div className="h-4 w-48 max-w-[50%] rounded bg-neutral-200/80 dark:bg-neutral-800 animate-pulse" />
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
+          <div className="lg:col-span-7 aspect-square rounded-3xl bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+          <div className="lg:col-span-5 space-y-5">
+            <div className="h-5 w-24 rounded-full bg-neutral-100 dark:bg-neutral-800 animate-pulse" />
+            <div className="h-8 w-4/5 rounded-lg bg-neutral-200/80 dark:bg-neutral-800 animate-pulse" />
+            <div className="h-10 w-44 rounded-lg bg-neutral-200/80 dark:bg-neutral-800 animate-pulse" />
+            <div className="h-24 w-full rounded-2xl bg-neutral-100 dark:bg-neutral-800/70 animate-pulse" />
+            <div className="flex gap-3">
+              <div className="h-12 flex-1 rounded-2xl bg-neutral-200/80 dark:bg-neutral-800 animate-pulse" />
+              <div className="h-12 flex-1 rounded-2xl bg-neutral-100 dark:bg-neutral-800 animate-pulse" />
+            </div>
+          </div>
+        </div>
       </div>
     );
   }

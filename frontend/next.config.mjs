@@ -8,6 +8,10 @@ const extraDevOrigins = (process.env.ALLOWED_DEV_ORIGINS || '')
   .filter(Boolean);
 
 const nextConfig = {
+  // Tối ưu tree-shaking cho gói icon và animation để giảm mạnh thời gian biên dịch và bundle
+  experimental: {
+    optimizePackageImports: ['lucide-react', 'framer-motion'],
+  },
   // Cho phép domain cục bộ và domain bổ sung từ biến môi trường ALLOWED_DEV_ORIGINS khi chạy dev
   allowedDevOrigins: Array.from(
     new Set(['localhost', '127.0.0.1', ...extraDevOrigins]),

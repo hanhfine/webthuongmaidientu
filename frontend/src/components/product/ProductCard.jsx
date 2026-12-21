@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Star, ShoppingBag, Eye } from 'lucide-react';
 import { formatVND } from '@/lib/format';
 import { resolveProductImage } from '@/lib/productImage';
@@ -10,10 +11,11 @@ import { useCart } from '@/context/CartContext';
 import { useToast } from '@/context/ToastContext';
 
 export default function ProductCard({ product }) {
-  const { isAdmin } = useAuth();
+  const router = useRouter();
+  const { user, isAdmin } = useAuth();
   const { addToCart } = useCart();
   const toast = useToast();
-  const [adding, setAdding] = useState(false);
+  const [buyingNow, setBuyingNow] = useState(false);
 
   if (!product) return null;
 
@@ -22,17 +24,26 @@ export default function ProductCard({ product }) {
   const isOutOfStock = (product.stock ?? 0) <= 0;
   const hasReviews = (product.ratingCount || 0) > 0;
 
-  const handleAddToCart = async (e) => {
+  // Bắt buộc đăng nhập trước khi mua ngay, sau khi đăng nhập quay lại đúng sản phẩm
+  const handleBuyNow = async (e) => {
     e.preventDefault();
     e.stopPropagation();
+    if (buyingNow || isOutOfStock) return;
+
+    if (!user) {
+      toast.info('Vui lòng đăng nhập để mua sản phẩm');
+      router.push(`/login?redirect=${encodeURIComponent(productUrl)}`);
+      return;
+    }
+
     try {
-      setAdding(true);
+      setBuyingNow(true);
       await addToCart(product._id, 1, product);
-      toast.success(`Đã thêm "${product.name}" vào giỏ hàng!`);
+      router.push('/checkout');
     } catch (err) {
-      toast.error(err.message || 'Chưa thể thêm vào giỏ hàng');
+      toast.error(err.message || 'Chưa thể tiến hành mua ngay');
     } finally {
-      setAdding(false);
+      setBuyingNow(false);
     }
   };
 
@@ -113,12 +124,12 @@ export default function ProductCard({ product }) {
           {!isAdmin && (
             <button
               type="button"
-              onClick={handleAddToCart}
-              disabled={adding || isOutOfStock}
+              onClick={handleBuyNow}
+              disabled={buyingNow || isOutOfStock}
               className="w-full py-2 px-2.5 rounded-xl bg-brand-blue hover:bg-brand-blue-hover text-white text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50 cursor-pointer"
             >
               <ShoppingBag className="w-3.5 h-3.5 shrink-0" />
-              {isOutOfStock ? 'Hết hàng' : adding ? '...' : 'Mua Ngay'}
+              {isOutOfStock ? 'Hết hàng' : buyingNow ? '...' : 'Mua Ngay'}
             </button>
           )}
 

@@ -73,8 +73,17 @@ export default function ProductDetailPage({ params }) {
     };
   }, [product?._id, product?.name, pathname, setActiveProduct, clearActiveProduct]);
 
+  // Bắt buộc đăng nhập trước khi thêm sản phẩm vào giỏ hàng
   const handleAddToCart = async () => {
     if (!product || addingToCart || buyingNow) return;
+
+    if (!user) {
+      const redirectUrl = pathname || `/products/${product.slug || product._id}`;
+      toast.info('Vui lòng đăng nhập để thêm sản phẩm vào giỏ hàng');
+      router.push(`/login?redirect=${encodeURIComponent(redirectUrl)}`);
+      return;
+    }
+
     try {
       setAddingToCart(true);
       await addToCart(product._id, 1, product);
@@ -86,16 +95,20 @@ export default function ProductDetailPage({ params }) {
     }
   };
 
+  // Bắt buộc đăng nhập trước khi mua ngay, quay lại sản phẩm nếu chưa đăng nhập
   const handleBuyNow = async () => {
     if (!product || buyingNow || addingToCart) return;
+
+    if (!user) {
+      const redirectUrl = pathname || `/products/${product.slug || product._id}`;
+      toast.info('Vui lòng đăng nhập để mua sản phẩm');
+      router.push(`/login?redirect=${encodeURIComponent(redirectUrl)}`);
+      return;
+    }
+
     try {
       setBuyingNow(true);
       await addToCart(product._id, 1, product);
-      if (!user) {
-        toast.info('Đã thêm vào giỏ — đăng nhập để hoàn tất đặt hàng');
-        router.push('/login?redirect=/checkout');
-        return;
-      }
       router.push('/checkout');
     } catch (err) {
       toast.error(err.message || 'Không thể thêm sản phẩm để mua ngay');

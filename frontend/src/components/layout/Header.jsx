@@ -63,6 +63,84 @@ export default function Header() {
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  // Tự đóng các menu nổi khi chuyển trang
+  useEffect(() => {
+    setMobileMenuOpen(false);
+    setSearchOpen(false);
+    setUserDropdownOpen(false);
+    setActiveMenuId(null);
+  }, [pathname]);
+
+  // Khóa cuộn nền, đóng bằng phím Escape và tự đóng khi mở rộng lên màn hình desktop
+  useEffect(() => {
+    if (!mobileMenuOpen) {
+      return undefined;
+    }
+
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (event) => {
+      if (event.key === 'Escape') {
+        setMobileMenuOpen(false);
+      }
+    };
+
+    const desktopMediaQuery = window.matchMedia('(min-width: 1024px)');
+    const handleViewportChange = (event) => {
+      if (event.matches) {
+        setMobileMenuOpen(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    desktopMediaQuery.addEventListener('change', handleViewportChange);
+
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+      desktopMediaQuery.removeEventListener('change', handleViewportChange);
+    };
+  }, [mobileMenuOpen]);
+
+  // Đóng/mở menu di động và đóng các popup khác trên header để tránh chồng lấn
+  const handleToggleMobileMenu = () => {
+    const nextOpen = !mobileMenuOpen;
+    setMobileMenuOpen(nextOpen);
+    if (nextOpen) {
+      setSearchOpen(false);
+      setUserDropdownOpen(false);
+      setActiveMenuId(null);
+    }
+  };
+
+  // Đóng/mở thanh tìm kiếm và đóng menu di động hoặc dropdown tài khoản
+  const handleToggleSearch = () => {
+    const nextOpen = !searchOpen;
+    setSearchOpen(nextOpen);
+    if (nextOpen) {
+      setMobileMenuOpen(false);
+      setUserDropdownOpen(false);
+    }
+  };
+
+  // Đóng/mở dropdown tài khoản và đóng menu di động hoặc thanh tìm kiếm
+  const handleToggleUserDropdown = () => {
+    const nextOpen = !userDropdownOpen;
+    setUserDropdownOpen(nextOpen);
+    if (nextOpen) {
+      setMobileMenuOpen(false);
+      setSearchOpen(false);
+    }
+  };
+
+  // Xử lý đăng xuất từ menu di động
+  const handleMobileLogout = async () => {
+    setMobileMenuOpen(false);
+    await logout();
+    router.push('/');
+  };
+
   // Mega-menu hover handlers with debounce delay
   const handleMouseEnter = (itemId) => {
     if (closeTimeoutRef.current) {
@@ -89,6 +167,7 @@ export default function Header() {
   const activeNavItem = NAV_ITEMS.find((item) => item.id === activeMenuId);
 
   return (
+    <>
     <header 
       className={`${
         isHome ? 'fixed top-0 left-0 right-0' : 'sticky top-0'
@@ -108,14 +187,18 @@ export default function Header() {
           
           {/* 1. Left: Mobile menu button & Brand Logo */}
           <div className="flex items-center gap-3">
+            {/* Nút đóng/mở menu điều hướng di động */}
             <button
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              type="button"
+              onClick={handleToggleMobileMenu}
               className={`lg:hidden p-2 rounded-xl transition-colors ${
                 isTransparent
                   ? 'text-white hover:bg-white/15'
                   : 'text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800'
               }`}
               aria-label="Toggle menu"
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-nav-drawer"
             >
               {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
             </button>
@@ -164,7 +247,8 @@ export default function Header() {
             {/* Search Button / Inline Search Pill on Desktop */}
             <button
               type="button"
-              onClick={() => setSearchOpen(!searchOpen)}
+              onClick={handleToggleSearch}
+              aria-expanded={searchOpen}
               className={`w-10 xl:w-auto h-10 xl:px-3.5 rounded-full transition-colors flex items-center justify-center gap-2 shrink-0 cursor-pointer ${
                 isTransparent
                   ? 'text-white hover:bg-white/15 xl:bg-white/15 xl:border xl:border-white/25 xl:hover:bg-white/20'
@@ -200,7 +284,8 @@ export default function Header() {
             <div className="relative shrink-0" ref={userMenuRef}>
               <button
                 type="button"
-                onClick={() => setUserDropdownOpen(!userDropdownOpen)}
+                onClick={handleToggleUserDropdown}
+                aria-expanded={userDropdownOpen}
                 className={`group flex items-center gap-2 h-10 px-1 sm:px-2 rounded-full transition-colors border cursor-pointer ${
                   isTransparent
                     ? 'text-white border-white/20 hover:bg-white/15'
@@ -350,10 +435,17 @@ export default function Header() {
         onMouseLeave={handleMouseLeave}
         onClose={() => setActiveMenuId(null)}
       />
+    </header>
 
-      {/* 5. Mobile Drawer Menu */}
+      {/* 5. Mobile Drawer Menu đặt ngoài header để không bị backdrop-blur cắt chiều cao fixed */}
       {mobileMenuOpen && (
-        <div className="lg:hidden fixed inset-x-0 top-16 bottom-0 bg-white dark:bg-neutral-900 z-50 overflow-y-auto p-6 animate-in slide-in-from-left">
+        <div
+          id="mobile-nav-drawer"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu điều hướng di động"
+          className="lg:hidden fixed inset-x-0 top-16 sm:top-20 bottom-0 bg-white dark:bg-neutral-900 z-[45] overflow-y-auto p-6"
+        >
           <nav className="space-y-6">
             <div>
               <h3 className="text-xs font-semibold tracking-wider uppercase text-neutral-400 mb-3">
@@ -408,11 +500,8 @@ export default function Header() {
                     </Link>
                   )}
                   <button
-                    onClick={async () => {
-                      setMobileMenuOpen(false);
-                      await logout();
-                      router.push('/');
-                    }}
+                    type="button"
+                    onClick={handleMobileLogout}
                     className="text-sm font-semibold text-rose-600 block text-left"
                   >
                     Đăng xuất
@@ -440,6 +529,6 @@ export default function Header() {
           </nav>
         </div>
       )}
-    </header>
+    </>
   );
 }

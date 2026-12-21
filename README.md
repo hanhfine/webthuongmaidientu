@@ -89,3 +89,47 @@ npm run dev:http
 cd backend
 npx --no-install cross-env NODE_ENV=test node --env-file-if-exists=.env --test --test-concurrency=1 tests/catalog-assistant.test.js tests/chat-api.test.js tests/chat-conversations.test.js
 ```
+
+## Đăng nhập bằng Google (Google OAuth 2.0)
+
+Tính năng đăng nhập Google dùng luồng **Authorization Code + PKCE (S256)** và xác thực `id_token` qua JWKS của Google. Mặc định hệ thống chạy bình thường ngay cả khi chưa cấu hình; tính năng chỉ bật khi điền đủ `GOOGLE_CLIENT_ID` và `GOOGLE_CLIENT_SECRET` trong `backend/.env`.
+
+### 1. Tạo OAuth 2.0 Client trên Google Cloud Console
+
+1. Truy cập https://console.cloud.google.com/, chọn hoặc tạo dự án mới.
+2. Vào **APIs & Services** → **OAuth consent screen** (hoặc **Google Auth Platform → Branding / Audience**), cấu hình loại **External**, điền tên ứng dụng và email hỗ trợ. Khi ứng dụng ở trạng thái *Testing*, thêm các email Gmail cần thử nghiệm vào danh sách **Test users**.
+3. Vào **Credentials** → **Create Credentials** → **OAuth client ID**, chọn Application type là **Web application**.
+4. Thêm các đường dẫn hợp lệ cho môi trường local (Next.js tại cổng `3000` sẽ proxy `/api/*` sang backend `:4000`):
+   - **Authorized JavaScript origins:**
+     - `http://localhost:3000`
+     - `https://localhost:3000` *(nếu chạy frontend bằng `npm run dev` HTTPS)*
+   - **Authorized redirect URIs:**
+     - `http://localhost:3000/api/auth/google/callback`
+     - `https://localhost:3000/api/auth/google/callback` *(nếu chạy HTTPS)*
+5. Sao chép **Client ID** và **Client Secret** vừa tạo.
+
+### 2. Cấu hình biến môi trường trong `backend/.env`
+
+Sao chép các biến từ `backend/.env.example` vào `backend/.env` (không commit file `.env`) và điền giá trị thật:
+
+```env
+GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=GOCSPX-your-client-secret
+# Tùy chọn: để trống sẽ tự ghép <origin>/api/auth/google/callback theo request hợp lệ
+GOOGLE_CALLBACK_URL=http://localhost:3000/api/auth/google/callback
+# Danh sách origin công khai được phép nhận callback (ngăn Host header injection, cách nhau bởi dấu phẩy)
+GOOGLE_ALLOWED_ORIGINS=http://localhost:3000,https://localhost:3000
+```
+
+> Lưu ý:
+> - Sau khi cập nhật `backend/.env`, cần khởi động lại backend (`npm run dev`).
+> - `GOOGLE_CALLBACK_URL` (hoặc URL tự ghép từ `GOOGLE_ALLOWED_ORIGINS`) phải khớp **từng ký tự** với **Authorized redirect URIs** trên Google Cloud Console.
+> - Nếu để trống `GOOGLE_ALLOWED_ORIGINS`, backend mặc định cho phép `http://localhost:3000`, `https://localhost:3000`, `http://127.0.0.1:3000`. Khi deploy domain thật, cần bổ sung domain đó vào `GOOGLE_ALLOWED_ORIGINS` và Google Cloud Console.
+> - Tài khoản tạo mới qua Google có thể đặt mật khẩu riêng tại trang `/profile`; nếu tài khoản đã bật 2FA, sau bước xác thực Google hệ thống vẫn yêu cầu nhập mã OTP hoặc mã dự phòng.
+
+### 3. Kiểm thử Google OAuth (không cần Client ID thật)
+
+```bash
+cd backend
+npx --no-install cross-env NODE_ENV=test node --env-file-if-exists=.env --test --test-concurrency=1 tests/auth-google.test.js
+```

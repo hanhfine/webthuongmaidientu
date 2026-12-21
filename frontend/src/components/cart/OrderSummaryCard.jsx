@@ -17,6 +17,7 @@ export default function OrderSummaryCard({
   isGuest = false,
   onProceed = null,
   proceedLoading = false,
+  proceedLabel = 'Xác Nhận Đặt Hàng',
   disabled = false,
 }) {
   const toast = useToast();
@@ -178,7 +179,7 @@ export default function OrderSummaryCard({
             <div className="w-5 h-5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
           ) : (
             <>
-              Xác Nhận Đặt Hàng
+              {proceedLabel}
               <ArrowRight className="w-4 h-4" />
             </>
           )}

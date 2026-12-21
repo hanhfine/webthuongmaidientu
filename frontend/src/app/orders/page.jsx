@@ -7,6 +7,7 @@ import {
   Clock,
   ArrowRight,
   ShoppingBag,
+  QrCode,
 } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import { formatVND, formatDate, getOrderStatus, getPaymentStatus, getPaymentMethodLabel } from '@/lib/format';
@@ -156,6 +157,10 @@ export default function OrdersPage() {
               const statusInfo = getOrderStatus(order.status);
               const paymentInfo = getPaymentStatus(order.paymentStatus);
               const totalItems = order.items?.reduce((sum, i) => sum + i.quantity, 0) || 0;
+              const isWaitingBankPayment =
+                order.paymentMethod === 'bank' &&
+                order.status !== 'cancelled' &&
+                ['pending', 'partially_paid'].includes(order.paymentStatus);
 
               return (
                 <div
@@ -210,17 +215,32 @@ export default function OrdersPage() {
                       <span className="tabular-nums">{totalItems} sản phẩm</span>
                     </div>
 
-                    <div className="flex items-center justify-between sm:justify-end gap-3 sm:gap-4 w-full sm:w-auto">
-                      <div className="text-left sm:text-right tabular-nums min-w-0">
+                    <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2.5 sm:gap-3 w-full sm:w-auto">
+                      <div className="text-left sm:text-right tabular-nums min-w-0 mr-1">
                         <span className="text-xs text-neutral-400 block">Tổng thanh toán:</span>
                         <span className="text-base font-black text-brand-blue whitespace-nowrap">
                           {formatVND(order.total)}
                         </span>
                       </div>
 
+                      {/* Nút mở nhanh trang thanh toán QR cho đơn chuyển khoản chưa hoàn tất */}
+                      {isWaitingBankPayment && (
+                        <Link
+                          href={`/checkout/payment/${order._id}`}
+                          className="px-4 py-2.5 rounded-xl bg-brand-blue hover:bg-brand-blue-hover text-white text-xs font-bold transition-colors inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                        >
+                          <QrCode className="w-3.5 h-3.5" />
+                          Thanh toán ngay
+                        </Link>
+                      )}
+
                       <Link
                         href={`/orders/${order._id}`}
-                        className="px-4 sm:px-5 py-2.5 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-xs font-bold hover:bg-neutral-800 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0"
+                        className={
+                          isWaitingBankPayment
+                            ? 'px-4 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200 text-xs font-bold hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0'
+                            : 'px-4 sm:px-5 py-2.5 rounded-xl bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-xs font-bold hover:bg-neutral-800 transition-colors flex items-center gap-1 whitespace-nowrap shrink-0'
+                        }
                       >
                         Chi Tiết <ArrowRight className="w-3.5 h-3.5" />
                       </Link>

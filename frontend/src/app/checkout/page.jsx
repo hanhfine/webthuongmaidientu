@@ -20,7 +20,6 @@ import OrderSummaryCard from '@/components/cart/OrderSummaryCard';
 import { useAuth } from '@/context/AuthContext';
 import { useCart } from '@/context/CartContext';
 import { useToast } from '@/context/ToastContext';
-import { formatVND } from '@/lib/format';
 import api from '@/lib/api';
 
 const MAX_SAVED_ADDRESSES = 5;
@@ -79,6 +78,7 @@ export default function CheckoutPage() {
   const [honeypot, setHoneypot] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
+  const [redirecting, setRedirecting] = useState(false);
   const [error, setError] = useState('');
   const [fieldErrors, setFieldErrors] = useState({});
 
@@ -125,8 +125,6 @@ export default function CheckoutPage() {
   const items = cart?.items || [];
   const subtotal = cart?.subtotal || 0;
   const shippingFee = storeConfig?.shippingFee ?? 30000;
-  const discount = Math.min(appliedPromo?.discount || 0, subtotal);
-  const total = subtotal - discount + shippingFee;
   const anyUnavailable = items.some((i) => !i.available);
 
   const cartSignature = `${items.map((i) => `${i.productId}:${i.quantity}`).join(',')}|${appliedPromo?.code || ''}|${paymentMethod}`;
@@ -162,7 +160,24 @@ export default function CheckoutPage() {
       setError('Địa chỉ chứa ký tự đặc biệt không hợp lệ');
       return;
     }
-    if (items.length === 0) {
+    // Hiển thị màn hình chuyển tiếp mượt ngay sau khi tạo đơn, tránh nháy giỏ hàng trống
+  if (redirecting) {
+    return (
+      <div className="max-w-xl w-full min-w-0 mx-auto px-6 py-24 text-center space-y-4">
+        <div className="w-12 h-12 rounded-full border-4 border-brand-blue/20 border-t-brand-blue animate-spin mx-auto" />
+        <h2 className="text-xl font-bold text-neutral-900 dark:text-white">
+          {paymentMethod === 'bank'
+            ? 'Đang chuyển sang trang thanh toán VietQR...'
+            : 'Đang mở chi tiết đơn hàng của bạn...'}
+        </h2>
+        <p className="text-xs text-neutral-500">
+          Đơn hàng đã được tạo thành công, vui lòng chờ trong giây lát.
+        </p>
+      </div>
+    );
+  }
+
+  if (items.length === 0) {
       setError('Giỏ hàng của bạn đang trống');
       return;
     }
@@ -185,12 +200,13 @@ export default function CheckoutPage() {
         website_url: honeypot,
       });
 
-      // Lưu địa chỉ mới vào sổ địa chỉ nếu người dùng tích chọn (không chặn luồng đặt hàng)
-      if (
+      // Lưu địa chỉ mới vào sổ địa chỉ ở chế độ nền (không chặn chuyển trang thanh toán)
+      const shouldSaveAddress =
         selectedAddressId === 'custom' &&
         saveToAddressBook &&
-        savedAddresses.length < MAX_SAVED_ADDRESSES
-      ) {
+        savedAddresses.length < MAX_SAVED_ADDRESSES;
+
+      if (shouldSaveAddress) {
         const cleanLabel = newAddressLabel.trim();
         const validLabel =
           cleanLabel &&
@@ -199,26 +215,44 @@ export default function CheckoutPage() {
           SAFE_LABEL_REGEX.test(cleanLabel)
             ? cleanLabel
             : '';
-        try {
-          await api.post('/api/auth/addresses', {
+
+        api
+          .post('/api/auth/addresses', {
             label: validLabel,
             fullName: trimmedName,
             phone: trimmedPhone,
             address: trimmedAddress,
             isDefault: savedAddresses.length === 0,
+          })
+          .then(() => refreshUser())
+          .catch(() => {
+            // Bỏ qua lỗi lưu sổ địa chỉ để không ảnh hưởng đơn hàng đã tạo
           });
-          await refreshUser();
-        } catch {
-          // Bỏ qua lỗi lưu sổ địa chỉ để không ảnh hưởng đơn hàng đã tạo thành công
-        }
       }
 
+      // Đánh dấu đang chuyển trang trước khi làm mới giỏ để tránh nháy màn giỏ hàng trống
+      setRedirecting(true);
       removePromo();
       requestKeyRef.current = makeRequestKey();
-      await refreshCart();
-      toast.success('Đặt hàng thành công!');
-      router.push(`/orders/${order._id}`);
+
+      // Làm mới giỏ hàng ở chế độ nền sau khi đã khóa trạng thái chuyển trang
+      Promise.resolve(refreshCart()).catch(() => {
+        // Bỏ qua lỗi làm mới giỏ tạm thời vì đơn đã tạo thành công
+      });
+
+      const isBankTransfer = paymentMethod === 'bank';
+      const targetPath = isBankTransfer
+        ? `/checkout/payment/${order._id}`
+        : `/orders/${order._id}`;
+
+      toast.success(
+        isBankTransfer
+          ? 'Đặt hàng thành công! Đang mở mã VietQR thanh toán...'
+          : 'Đặt hàng thành công!'
+      );
+      router.replace(targetPath);
     } catch (err) {
+      setRedirecting(false);
       setError(err.message || 'Không thể tạo đơn hàng. Vui lòng thử lại.');
       if (err.fieldErrors) setFieldErrors(err.fieldErrors);
       toast.error(err.message || 'Lỗi đặt hàng');
@@ -272,6 +306,23 @@ export default function CheckoutPage() {
     );
   }
 
+  // Hiển thị màn hình chuyển tiếp mượt ngay sau khi tạo đơn, tránh nháy giỏ hàng trống
+  if (redirecting) {
+    return (
+      <div className="max-w-xl w-full min-w-0 mx-auto px-6 py-24 text-center space-y-4">
+        <div className="w-12 h-12 rounded-full border-4 border-brand-blue/20 border-t-brand-blue animate-spin mx-auto" />
+        <h2 className="text-xl font-bold text-neutral-900 dark:text-white">
+          {paymentMethod === 'bank'
+            ? 'Đang chuyển sang trang thanh toán VietQR...'
+            : 'Đang mở chi tiết đơn hàng của bạn...'}
+        </h2>
+        <p className="text-xs text-neutral-500">
+          Đơn hàng đã được tạo thành công, vui lòng chờ trong giây lát.
+        </p>
+      </div>
+    );
+  }
+
   if (items.length === 0) {
     return (
       <div className="max-w-7xl mx-auto px-6 py-20 text-center">
@@ -293,12 +344,6 @@ export default function CheckoutPage() {
       </div>
     );
   }
-
-  const bank = storeConfig?.bank || {
-    name: 'Vietcombank',
-    account: '0123456789',
-    holder: 'CUA HANG CONG NGHE',
-  };
 
   return (
     <div className="max-w-7xl w-full min-w-0 mx-auto px-4 sm:px-6 py-8">
@@ -596,51 +641,11 @@ export default function CheckoutPage() {
                     </span>
                   </div>
                   <p className="text-xs text-neutral-500 mt-1">
-                    Chuyển khoản qua tài khoản ngân hàng cửa hàng; mã nội dung chuyển khoản được cấp ngay sau khi đặt đơn.
+                    Chuyển sang trang mã VietQR ngay sau khi bấm đặt hàng để quét thanh toán nhanh và tự động xác nhận.
                   </p>
                 </div>
               </label>
             </div>
-
-            {paymentMethod === 'bank' && (
-              <div className="p-5 rounded-2xl bg-neutral-900 text-white space-y-4">
-                <div className="flex items-center justify-between pb-3 border-b border-neutral-800">
-                  <span className="text-xs font-bold text-amber-400 uppercase tracking-wider">
-                    Thông tin chuyển khoản ngân hàng
-                  </span>
-                  <span className="text-[11px] text-neutral-300 font-semibold">{bank.name}</span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
-                  <div className="space-y-1.5">
-                    <p className="text-neutral-400">Số tài khoản:</p>
-                    <p className="text-base font-black text-white font-mono tracking-wider">
-                      {bank.account}
-                    </p>
-                    <p className="text-neutral-400 pt-1">Chủ tài khoản:</p>
-                    <p className="font-bold text-white uppercase">{bank.holder}</p>
-                    <p className="text-neutral-400 pt-1">Số tiền thanh toán:</p>
-                    <p className="text-sm font-black text-brand-blue tabular-nums">{formatVND(total)}</p>
-                    <p className="text-neutral-400 pt-1">Nội dung chuyển khoản:</p>
-                    <p className="font-mono text-amber-300 text-xs">
-                      Hiển thị dạng <code className="font-bold">DH...</code> ngay sau khi bấm Đặt Hàng
-                    </p>
-                  </div>
-
-                  <div className="flex flex-col items-center justify-center p-4 bg-neutral-800/80 border border-neutral-700 rounded-xl text-center space-y-2">
-                    <div className="w-10 h-10 rounded-xl bg-amber-400/15 text-amber-300 flex items-center justify-center">
-                      <QrCode className="w-5 h-5" aria-hidden="true" />
-                    </div>
-                    <p className="text-xs font-bold text-white">
-                      Mã VietQR động sẽ được tạo sau khi đặt hàng
-                    </p>
-                    <p className="text-[11px] text-neutral-300 leading-relaxed">
-                      Mã QR chính xác kèm số tiền <span className="font-semibold text-white tabular-nums">{formatVND(total)}</span> và nội dung <code className="text-amber-300">DH...</code> sẽ hiển thị ở trang chi tiết đơn hàng.
-                    </p>
-                  </div>
-                </div>
-              </div>
-            )}
           </div>
         </div>
 
@@ -655,6 +660,9 @@ export default function CheckoutPage() {
             isCheckoutPage={true}
             onProceed={handleCreateOrder}
             proceedLoading={submitting}
+            proceedLabel={
+              paymentMethod === 'bank' ? 'Đặt Hàng & Thanh Toán QR' : 'Xác Nhận Đặt Hàng'
+            }
             disabled={anyUnavailable}
           />
         </div>

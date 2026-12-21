@@ -92,7 +92,7 @@ export const PAYMENT_STATUS_CONFIG = {
     badge: 'bg-neutral-100 text-neutral-600 border-neutral-200',
   },
   pending: {
-    label: 'Chờ duyệt thanh toán',
+    label: 'Chờ thanh toán',
     badge: 'bg-amber-50 text-amber-700 border-amber-200',
   },
   partially_paid: {

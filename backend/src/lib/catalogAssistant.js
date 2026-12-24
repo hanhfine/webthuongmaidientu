@@ -15,6 +15,10 @@ const KNOWN_BRANDS = [
   'Vivo',
   'Realme',
   'Nokia',
+  'Google',
+  'OnePlus',
+  'Honor',
+  'Huawei',
   'ASUS',
   'Acer',
   'Dell',
@@ -26,10 +30,50 @@ const KNOWN_BRANDS = [
   'Logitech',
   'Anker',
   'Keychron',
+  'Razer',
+  'Beats',
+  'JBL',
+  'Marshall',
+  'Ugreen',
+  'Amazon',
   'WD',
   'SanDisk',
   'Silicon Power',
 ];
+
+// Nhãn tiếng Việt cho từng nhóm con sản phẩm để hiển thị phản hồi tự nhiên
+export const SUBTYPE_LABELS = {
+  laptop: 'laptop',
+  tablet: 'máy tính bảng',
+  monitor: 'màn hình',
+  headphone: 'tai nghe',
+  speaker: 'loa',
+  mouse: 'chuột',
+  keyboard: 'bàn phím',
+  watch: 'đồng hồ thông minh',
+  charger: 'củ sạc / bộ sạc',
+  powerbank: 'sạc dự phòng',
+  storage: 'ổ cứng / SSD',
+  case: 'ốp lưng',
+  hub: 'hub chuyển đổi',
+  stylus: 'bút cảm ứng',
+  selfie_camera: 'phụ kiện quay chụp / selfie',
+};
+
+export const ACCESSORY_SUBTYPE_KEYS = new Set([
+  'headphone',
+  'speaker',
+  'mouse',
+  'keyboard',
+  'watch',
+  'charger',
+  'powerbank',
+  'storage',
+  'case',
+  'hub',
+  'stylus',
+  'selfie_camera',
+]);
 
 // Bản đồ tiêu chí nhu cầu sang hàm kiểm tra bằng chứng từ thông số sản phẩm
 export const NEED_MAP = {
@@ -39,7 +83,8 @@ export const NEED_MAP = {
     const hasStrongCpu = /(a17|a18|m1|m2|m3|m4|snapdragon\s*8|dimensity\s*9|core\s*i7|core\s*i9|ultra\s*7|ultra\s*9|ryzen\s*7|ryzen\s*9)/i.test(
       cpu,
     );
-    return hasStrongRam || hasStrongCpu || Number(product.price) >= 20_000_000;
+    const isGamingProduct = /\bgaming\b/i.test(String(product.name || ''));
+    return hasStrongRam || hasStrongCpu || isGamingProduct || Number(product.price) >= 20_000_000;
   },
   battery: (parsedSpecs) => {
     return parsedSpecs.batteryMah !== null && parsedSpecs.batteryMah >= 4500;
@@ -169,15 +214,40 @@ export function extractAllowedSpecs(rawSpecs) {
   };
 }
 
-// Chuyển chuỗi số tiền tiếng Việt sang số nguyên VND
-function parseVietnamesePrice(amountStr, unitStr) {
-  const normalizedNum = Number(String(amountStr).replace(/\./g, '').replace(',', '.'));
+// Chuẩn hóa chuỗi tiếng Việt về chữ thường không dấu để so khớp từ khóa linh hoạt
+export function normalizeVietnameseText(raw) {
+  if (typeof raw !== 'string') return '';
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[đĐ]/g, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+// Chuyển chuỗi số tiền tiếng Việt sang số nguyên VND (hỗ trợ cả lỗi gõ dấu như triuệ và số thập phân 1.5tr)
+function parseVietnamesePrice(amountStr, unitStr, decimalSuffix = '') {
+  const rawAmount = String(amountStr || '').trim();
+  const isThousandsSeparated = /^\d{1,3}(?:\.\d{3})+$/.test(rawAmount);
+  let normalizedNum;
+
+  if (decimalSuffix && /^\d+$/.test(rawAmount)) {
+    normalizedNum = Number(`${rawAmount}.${decimalSuffix}`);
+  } else if (isThousandsSeparated) {
+    normalizedNum = Number(rawAmount.replace(/\./g, ''));
+  } else {
+    normalizedNum = Number(rawAmount.replace(',', '.'));
+  }
+
   if (!Number.isFinite(normalizedNum) || normalizedNum <= 0) return null;
   const unit = String(unitStr || '').trim().toLowerCase();
-  if (unit === 'tr' || unit === 'triệu' || unit === 'trieu' || unit === 'củ' || unit === 'cu' || unit === 'm') {
+
+  // Nhận diện các biến thể đơn vị triệu (gồm lỗi gõ Telex phổ biến như triuệ, triue, triêụ)
+  if (/^(?:tr(?:i(?:ệu|eu|uệ|ue|êụ|eụ)|ệu|ịu)?|củ|cu|m)$/.test(unit)) {
     return Math.round(normalizedNum * 1_000_000);
   }
-  if (unit === 'k' || unit === 'nghìn' || unit === 'nghin' || unit === 'ngàn' || unit === 'ngan') {
+  if (/^(?:k|nghìn|nghin|ngàn|ngan)$/.test(unit)) {
     return Math.round(normalizedNum * 1_000);
   }
   if (normalizedNum >= 100_000) {
@@ -206,13 +276,22 @@ function extractPositions(lowerText) {
   return Array.from(new Set(positions));
 }
 
+const LAPTOP_QUERY_REGEX =
+  /(?:laptop|máy\s+tính\s+xách\s+tay|may\s+tinh\s+xach\s+tay|macbook|ultrabook|thinkpad|vivobook|zenbook|ideapad|inspiron|\bxps\b|pavilion|legion)/i;
+const TABLET_QUERY_REGEX = /(?:máy\s+tính\s+bảng|may\s+tinh\s+bang|\btablet\b|\bipad\b|galaxy\s+tab)/i;
+const MONITOR_EXPLICIT_QUERY_REGEX =
+  /(?:màn\s+hình\s+(?:rời|roi|máy\s+tính|may\s+tinh|gaming|đồ\s+họa|do\s+hoa|văn\s+phòng|van\s+phong|cong|phẳng|phang|cho\s+laptop|cho\s+macbook|\d{2}(?:\.\d)?\s*inch)|man\s+hinh\s+(?:roi|may\s+tinh|gaming|cong|\d{2}(?:\.\d)?\s*inch)|\bmonitor\b|ultrasharp|odyssey)/i;
+const MONITOR_GENERIC_QUERY_REGEX = /(?:màn\s+hình|man\s+hinh)/i;
+const PHONE_QUERY_REGEX = /(?:điện\s+thoại|dien\s+thoai|smartphone|iphone|di\s+động|di\s+dong)/i;
+
 // Xác định nhóm con bên trong danh mục Laptop (laptop thật, tablet/iPad hoặc màn hình)
 export function detectLaptopSubType(text) {
   const lower = typeof text === 'string' ? text.toLowerCase() : '';
-  if (/(?:máy tính bảng|may tinh bang|tablet|ipad)/.test(lower)) return 'tablet';
-  if (/(?:màn hình|man hinh|monitor)/.test(lower)) return 'monitor';
-  if (/(?:laptop|máy tính xách tay|may tinh xach tay|macbook|ultrabook|thinkpad|vivobook|zenbook|ideapad|inspiron|xps|pavilion|legion)/.test(lower)) {
-    return 'laptop';
+  if (TABLET_QUERY_REGEX.test(lower)) return 'tablet';
+  if (MONITOR_EXPLICIT_QUERY_REGEX.test(lower)) return 'monitor';
+  if (LAPTOP_QUERY_REGEX.test(lower)) return 'laptop';
+  if (MONITOR_GENERIC_QUERY_REGEX.test(lower) && !PHONE_QUERY_REGEX.test(lower)) {
+    return 'monitor';
   }
   return null;
 }
@@ -220,20 +299,518 @@ export function detectLaptopSubType(text) {
 const TABLET_NAME_REGEX = /\b(?:ipad|tablet|galaxy\s+tab|máy\s+tính\s+bảng)\b/i;
 const MONITOR_NAME_REGEX = /(?:màn\s+hình|monitor|ultrasharp|odyssey|(?:2[1-9]|3[0-9]|4[0-9])(?:\.\d)?\s*inch(?:es)?\b)/i;
 
-// Lọc sản phẩm trong danh mục Laptop theo đúng nhóm con (tránh lẫn iPad/Màn hình khi hỏi laptop)
+// Lọc sản phẩm trong danh mục Laptop theo đúng nhóm con (nghiêm ngặt, không rò rỉ sang nhóm khác)
 export function filterByLaptopSubType(products, subType) {
   if (!Array.isArray(products) || products.length === 0 || !subType) return products;
-  let filtered = products;
   if (subType === 'tablet') {
-    filtered = products.filter((p) => TABLET_NAME_REGEX.test(String(p?.name || '')));
-  } else if (subType === 'monitor') {
-    filtered = products.filter((p) => MONITOR_NAME_REGEX.test(String(p?.name || '')));
-  } else if (subType === 'laptop') {
-    filtered = products.filter(
+    return products.filter((p) => TABLET_NAME_REGEX.test(String(p?.name || '')));
+  }
+  if (subType === 'monitor') {
+    return products.filter((p) => MONITOR_NAME_REGEX.test(String(p?.name || '')));
+  }
+  if (subType === 'laptop') {
+    return products.filter(
       (p) => !TABLET_NAME_REGEX.test(String(p?.name || '')) && !MONITOR_NAME_REGEX.test(String(p?.name || '')),
     );
   }
-  return filtered.length > 0 ? filtered : products;
+  return products;
+}
+
+// Mẫu regex nhận diện 12 nhóm phụ kiện phổ biến từ câu hỏi của khách hàng (Việt có dấu, không dấu và tiếng Anh)
+const ACCESSORY_QUERY_PATTERNS = {
+  headphone:
+    /(?:tai\s+nghe|airpods?|earbuds?|earphones?|headphones?|headset|true\s+wireless|\btws\b|galaxy\s+buds|\bbuds\s*\d|wf-?1000|wh-?1000|beats\s+flex)/i,
+  speaker:
+    /(?:\bloa\b|\bspeakers?\b|homepod|echo\s+plus|echo\s+dot|soundbar|jbl\s+(?:charge|flip|go|pulse|clip|boombox)|marshall\s+(?:acton|stanmore|emberton|willen))/i,
+  mouse: /(?:chuột|chuot|\bmouse\b|mx\s+master|deathadder|superlight|viper\s+v\d)/i,
+  keyboard: /(?:bàn\s+phím|ban\s+phim|keyboard|phím\s+cơ|phim\s+co|keychron)/i,
+  watch:
+    /(?:đồng\s+hồ|dong\s+ho|smartwatch|smart\s+watch|apple\s+watch|galaxy\s+watch|\bwatch\s+(?:series|ultra|se|\d))/i,
+  powerbank:
+    /(?:sạc\s+dự\s+phòng|sac\s+du\s+phong|pin\s+dự\s+phòng|pin\s+du\s+phong|pin\s+sạc\s+dự\s+phòng|pin\s+sac\s+du\s+phong|power\s*bank|powercore|battery\s+pack|magsafe\s+battery)/i,
+  charger:
+    /(?:củ\s+sạc|cu\s+sac|bộ\s+sạc|bo\s+sac|cáp\s+sạc|cap\s+sac|dây\s+sạc|day\s+sac|trạm\s+sạc|tram\s+sac|đế\s+sạc|de\s+sac|sạc\s+không\s+dây|sac\s+khong\s+day|sạc\s+gan|sac\s+gan|\bcharger\b|charging\s+station|adapter\s+sạc|adapter\s+sac|airpower|anker\s+prime|anker\s+maggo|\bmaggo\b)/i,
+  storage:
+    /(?:ổ\s+cứng|o\s+cung|hard\s+drive|\bhdd\b|ssd\s+(?:rời|roi|di\s+động|di\s+dong|gắn\s+ngoài|gan\s+ngoai|sata|nvme|portable|external|plus|\d+\s*(?:gb|tb))|t7\s+shield|gaming\s+drive|wd\s+\d+\s*tb|sandisk\s+ssd|silicon\s+power)/i,
+  case:
+    /(?:ốp\s+lưng|op\s+lung|\bốp\b|\bop\s+(?:iphone|điện\s+thoại|dien\s+thoai|samsung|silicone|magsafe)|silicone\s+case|phone\s+case|\bcase\s+(?:iphone|điện\s+thoại|dien\s+thoai|silicone|magsafe))/i,
+  hub:
+    /(?:hub\s+chuyển\s+đổi|hub\s+chuyen\s+doi|cổng\s+chuyển|cong\s+chuyen|bộ\s+chuyển\s+đổi|bo\s+chuyen\s+doi|\bhub\b|\bdock\b|docking|revodok|usb-?c\s+hub|type-?c\s+hub)/i,
+  stylus: /(?:bút\s+cảm\s+ứng|but\s+cam\s+ung|apple\s+pencil|\bpencil\b|stylus|bút\s+ipad|but\s+ipad|bút\s+vẽ|but\s+ve)/i,
+  selfie_camera:
+    /(?:gậy\s+selfie|gay\s+selfie|gậy\s+chụp\s+ảnh|gay\s+chup\s+anh|gậy\s+tự\s+sướng|gay\s+tu\s+suong|đèn\s+selfie|den\s+selfie|đèn\s+livestream|den\s+livestream|selfie|monopod|tripod|chân\s+máy|chan\s+may|pedestal|studio\s+camera)/i,
+};
+
+// Mẫu regex phân loại từng sản phẩm trong danh mục Phụ kiện dựa trên tên sản phẩm thật
+const ACCESSORY_NAME_PATTERNS = {
+  headphone: /(?:tai\s+nghe|airpods?|earbuds?|earphones?|headphones?|headset|\bbuds\d*\b|wf-?1000|wh-?1000|beats\s+flex)/i,
+  speaker: /(?:\bloa\b|\bspeakers?\b|homepod|\becho\s+plus\b|\becho\s+dot\b|soundbar|marshall\s+acton|jbl\s+charge)/i,
+  mouse: /(?:chuột|chuot|\bmouse\b|mx\s+master|deathadder|superlight)/i,
+  keyboard: /(?:bàn\s+phím|ban\s+phim|keyboard|keychron)/i,
+  watch: /(?:đồng\s+hồ|dong\s+ho|smartwatch|smart\s+watch|\bwatch\b)/i,
+  powerbank: /(?:sạc\s+dự\s+phòng|sac\s+du\s+phong|pin\s+dự\s+phòng|pin\s+du\s+phong|power\s*bank|powercore|battery\s+pack)/i,
+  charger:
+    /(?:củ\s+sạc|cu\s+sac|bộ\s+sạc|bo\s+sac|cáp\s+sạc|cap\s+sac|dây\s+sạc|day\s+sac|trạm\s+sạc|tram\s+sac|đế\s+sạc|de\s+sac|sạc\s+nhanh|sạc\s+không\s+dây|\bcharger\b|airpower|\bmaggo\b)/i,
+  storage: /(?:ổ\s+cứng|o\s+cung|\bssd\b|\bhdd\b|hard\s+drive|gaming\s+drive|t7\s+shield)/i,
+  case: /(?:ốp\s+lưng|op\s+lung|\bcase\b|bao\s+da)/i,
+  hub: /(?:\bhub\b|\bdock\b|chuyển\s+đổi|chuyen\s+doi|revodok)/i,
+  stylus: /(?:bút\s+cảm\s+ứng|but\s+cam\s+ung|\bpencil\b|stylus)/i,
+  selfie_camera: /(?:selfie|monopod|tripod|chân\s+máy|chan\s+may|pedestal|gậy\s+chụp|đèn\s+livestream)/i,
+};
+
+// Từ khóa nhận diện phụ kiện mở rộng ngoài 12 nhóm chính để không bị hiểu nhầm sang Điện thoại/Laptop
+const GENERAL_EXTRA_ACCESSORY_REGEX =
+  /(?:balo|ba\s+lô|ba\s+lo|túi\s+chống\s+sốc|tui\s+chong\s+soc|túi\s+đựng|tui\s+dung|giá\s+đỡ|gia\s+do|đế\s+tản\s+nhiệt|de\s+tan\s+nhiet|quạt\s+tản\s+nhiệt|quat\s+tan\s+nhiet|miếng\s+dán|mieng\s+dan|kính\s+cường\s+lực|kinh\s+cuong\s+luc|cường\s+lực|cuong\s+luc|dây\s+đeo|day\s+deo|\bwebcam\b|\bmicro\b|mic\s+thu\s+âm|mic\s+thu\s+am|thẻ\s+nhớ|the\s+nho|\brouter\b|bộ\s+phát\s+wifi|bo\s+phat\s+wifi|tay\s+cầm|tay\s+cam|gamepad|lót\s+chuột|lot\s+chuot|mousepad|pad\s+chuột|pad\s+chuot|cáp\s+hdmi|cap\s+hdmi|cáp\s+chuyển|cap\s+chuyen|dây\s+cáp|day\s+cap|ổ\s+cắm|o\s+cam)/i;
+
+// Xác định nhóm phụ kiện cụ thể từ câu hỏi người dùng (xử lý ngữ cảnh để không nhầm với tính năng điện thoại/laptop)
+export function detectAccessorySubType(text) {
+  const lower = typeof text === 'string' ? text.toLowerCase() : '';
+  if (!lower) return null;
+
+  // Ưu tiên kiểm tra các nhóm rõ ràng và không chồng lấn trước
+  if (ACCESSORY_QUERY_PATTERNS.headphone.test(lower)) return 'headphone';
+  if (ACCESSORY_QUERY_PATTERNS.powerbank.test(lower)) return 'powerbank';
+  if (ACCESSORY_QUERY_PATTERNS.watch.test(lower)) return 'watch';
+  if (ACCESSORY_QUERY_PATTERNS.mouse.test(lower)) return 'mouse';
+  if (ACCESSORY_QUERY_PATTERNS.keyboard.test(lower)) return 'keyboard';
+  if (ACCESSORY_QUERY_PATTERNS.case.test(lower)) return 'case';
+  if (ACCESSORY_QUERY_PATTERNS.hub.test(lower)) return 'hub';
+  if (ACCESSORY_QUERY_PATTERNS.stylus.test(lower)) return 'stylus';
+  if (ACCESSORY_QUERY_PATTERNS.selfie_camera.test(lower)) return 'selfie_camera';
+
+  // Kiểm tra loa nhưng tránh nhầm câu hỏi về loa của điện thoại/laptop ("điện thoại loa to")
+  const isDeviceSpeakerFeature =
+    /(?:điện\s+thoại|dien\s+thoai|smartphone|laptop|macbook).*(?:\bloa\s+(?:to|hay|kép|kep|stereo|rõ|ro|ngon))/i.test(lower);
+  if (!isDeviceSpeakerFeature && ACCESSORY_QUERY_PATTERNS.speaker.test(lower)) {
+    return 'speaker';
+  }
+
+  // Kiểm tra củ sạc/bộ sạc và trường hợp ngắn gọn như "sạc iPhone", nhưng tránh "điện thoại sạc nhanh"
+  if (ACCESSORY_QUERY_PATTERNS.charger.test(lower)) {
+    return 'charger';
+  }
+  const hasShortChargerLead = /(?:^|[\s,;.!?])(?:mua|tìm|tim|cần|can|xem|bán|ban)?\s*(?:sạc|sac)\s+(?:nhanh\s+)?(?:cho\s+)?(?:iphone|samsung|macbook|laptop|ipad|điện\s+thoại|dien\s+thoai|type-?c|usb-?c)/i.test(
+    lower,
+  );
+  if (hasShortChargerLead) {
+    return 'charger';
+  }
+
+  // Kiểm tra ổ cứng/SSD nhưng tránh câu hỏi cấu hình SSD của laptop ("laptop SSD 512GB")
+  const isLaptopSpecStorage =
+    LAPTOP_QUERY_REGEX.test(lower) &&
+    !/(?:rời|roi|di\s+động|di\s+dong|gắn\s+ngoài|gan\s+ngoai|cho\s+laptop|cho\s+macbook|portable|external)/i.test(lower);
+  if (!isLaptopSpecStorage && (ACCESSORY_QUERY_PATTERNS.storage.test(lower) || /\bssd\b/i.test(lower))) {
+    return 'storage';
+  }
+
+  return null;
+}
+
+// Lọc sản phẩm trong danh mục Phụ kiện theo đúng nhóm con (trả mảng rỗng khi không khớp, tuyệt đối không fallback nhầm)
+export function filterByAccessorySubType(products, subType) {
+  if (!Array.isArray(products) || products.length === 0 || !subType) return products;
+  const pattern = ACCESSORY_NAME_PATTERNS[subType];
+  if (!pattern) return products;
+
+  return products.filter((product) => {
+    const name = String(product?.name || '');
+    if (subType === 'charger' && ACCESSORY_NAME_PATTERNS.powerbank.test(name)) {
+      return false;
+    }
+    return pattern.test(name);
+  });
+}
+
+// Từ đồng nghĩa thuộc tính Việt–Anh hỗ trợ lọc từ khóa cho sản phẩm có tên/mô tả tiếng Anh
+const BILINGUAL_KEYWORD_SYNONYMS = [
+  { phrase: 'chong on', alternatives: ['chong on', 'anc', 'noise cancellation', 'active noise'] },
+  { phrase: 'chup tai', alternatives: ['chup tai', 'over ear'] },
+  { phrase: 'nhet tai', alternatives: ['nhet tai', 'in ear', 'earbuds', 'earphones'] },
+  { phrase: 'khong day', alternatives: ['khong day', 'wireless', 'bluetooth'] },
+  { phrase: 'chong nuoc', alternatives: ['chong nuoc', 'khang nuoc', 'ip67', 'ip68', 'ip65', 'ip57', 'ip54', 'water'] },
+];
+
+// Từ nối nhỏ bỏ qua khi tách token tìm kiếm lớp 2 (tránh bỏ từ dễ trùng dấu như đế/đèn/đỡ/nhớ/dán)
+const TOKEN_FILTER_GLUE_WORDS = new Set([
+  'cua',
+  'cho',
+  'va',
+  'voi',
+  'thi',
+  'la',
+  'ma',
+  'cac',
+  'nhung',
+  'mot',
+  'duoc',
+  'co',
+  'khong',
+  'nhe',
+  'nha',
+  'a',
+]);
+
+// Cụm từ ngữ cảnh/nhu cầu chung bị loại trước khi trích xuất tên phụ kiện mới (giữ nguyên dấu để không xóa nhầm giá đỡ/đế/đèn/thẻ nhớ)
+const FALLBACK_STRIP_PHRASES_REGEX =
+  /(?:cấu\s+hình\s+(?:mạnh|khủng|cao)|cau\s+hinh\s+(?:manh|khung|cao)|chơi\s+game|choi\s+game|đồ\s+họa|do\s+hoa|hiệu\s+năng|hieu\s+nang|lập\s+trình|lap\s+trinh|pin\s+(?:trâu|lớn|khỏe|lâu)|pin\s+(?:trau|lon|khoe|lau)|màn\s+hình\s+(?:đẹp|lớn|to)|man\s+hinh\s+(?:dep|lon|to)|chụp\s+ảnh|chup\s+anh|quay\s+phim|văn\s+phòng|van\s+phong|học\s+tập|hoc\s+tap|làm\s+việc|lam\s+viec|mỏng\s+nhẹ|mong\s+nhe|nhỏ\s+gọn|nho\s+gon|thiết\s+kế\s+đẹp|thiet\s+ke\s+dep|sang\s+trọng|sang\s+trong|tiết\s+kiệm|tiet\s+kiem|giá\s+(?:rẻ|tốt|thấp|cao)|gia\s+(?:re|tot|thap|cao)|sinh\s+viên|sinh\s+vien|học\s+sinh|hoc\s+sinh|bình\s+dân|binh\s+dan|còn\s+hàng|con\s+hang|sẵn\s+hàng|san\s+hang|có\s+sẵn|co\s+san|chính\s+hãng|chinh\s+hang|phụ\s+kiện|phu\s+kien|sản\s+phẩm|san\s+pham|thiết\s+bị|thiet\s+bi|cửa\s+hàng|cua\s+hang|tư\s+vấn|tu\s+van|gợi\s+ý|goi\s+y|hiện\s+tại|hien\s+tai|bây\s+giờ|bay\s+gio|tầm\s+giá|tam\s+gia|ngân\s+sách|ngan\s+sach|tối\s+đa|toi\s+da|tối\s+thiểu|toi\s+thieu|không\s+quá|khong\s+qua|nhỏ\s+hơn|nho\s+hon|ít\s+hơn|it\s+hon|trở\s+lên|tro\s+len|muốn\s+mua|muon\s+mua|cần\s+tìm|can\s+tim|cho\s+(?:mình|tôi|em|minh|toi)|giúp\s+(?:mình|tôi|em|minh|toi)|shop\s+có\s+bán|shop\s+co\s+ban|có\s+bán|co\s+ban|đang\s+bán|dang\s+ban)/gi;
+
+// Từ dừng theo đúng dấu tiếng Việt (cùng các từ không dấu không bị trùng nghĩa phụ kiện)
+const ACCENT_SAFE_STOPWORDS = new Set([
+  'tôi',
+  'toi',
+  'mình',
+  'minh',
+  'em',
+  'anh',
+  'chị',
+  'bạn',
+  'shop',
+  'ad',
+  'ơi',
+  'oi',
+  'muốn',
+  'muon',
+  'cần',
+  'can',
+  'tìm',
+  'tim',
+  'mua',
+  'kiếm',
+  'kiem',
+  'xem',
+  'hỏi',
+  'hoi',
+  'cho',
+  'giúp',
+  'giup',
+  'với',
+  'voi',
+  'nhé',
+  'nhe',
+  'nha',
+  'ạ',
+  'đi',
+  'thử',
+  'không',
+  'khong',
+  'ko',
+  'k',
+  'có',
+  'đang',
+  'dang',
+  'đag',
+  'dag',
+  'bán',
+  'nào',
+  'nao',
+  'gì',
+  'gi',
+  'loại',
+  'loai',
+  'mẫu',
+  'mau',
+  'con',
+  'chiếc',
+  'chiec',
+  'cái',
+  'cai',
+  'máy',
+  'may',
+  'đồ',
+  'đó',
+  'hàng',
+  'tốt',
+  'ngon',
+  'đẹp',
+  'rẻ',
+  'mới',
+  'nhất',
+  'của',
+  'cua',
+  'dành',
+  'về',
+  'một',
+  'vài',
+  'những',
+  'nhung',
+  'các',
+  'cac',
+  'này',
+  'kia',
+  'thì',
+  'là',
+  'và',
+  'hay',
+  'hoặc',
+  'nhưng',
+  'mà',
+  'bị',
+  'được',
+  'duoc',
+  'bên',
+  'tầm',
+  'tam',
+  'khoảng',
+  'khoang',
+  'dưới',
+  'duoi',
+  'trên',
+  'tren',
+  'từ',
+  'đến',
+  'tới',
+  'quá',
+  'hơn',
+  'đắt',
+  'cao',
+  'thấp',
+  'nhiều',
+  'ít',
+  'để',
+  'dùng',
+  'sử',
+  'dụng',
+  'rất',
+  'khá',
+  'cực',
+  'siêu',
+  'nhỏ',
+  'gọn',
+  'nhẹ',
+  'bền',
+  'xịn',
+  'gaming',
+  'render',
+  'chip',
+]);
+
+// Kiểm tra một token chuẩn hóa có khớp trong danh sách từ của sản phẩm hay không
+function matchesNormalizedToken(words, token) {
+  if (!token) return true;
+  if (token.length <= 2) {
+    return words.includes(token);
+  }
+  return words.some((word) => word === token || word.startsWith(token) || (token.length >= 4 && word.includes(token)));
+}
+
+// Lọc sản phẩm theo từ khóa không dấu nhiều từ (lớp 2 cho phụ kiện mới hoặc model cụ thể), ưu tiên khớp tên/hãng trước
+export function filterByKeywordTokens(products, rawQuery) {
+  if (!Array.isArray(products) || products.length === 0) return [];
+  const normalizedQuery = normalizeVietnameseText(rawQuery);
+  if (!normalizedQuery) return products;
+
+  // Tách cụm đồng nghĩa song ngữ trước khi tách từ đơn lẻ
+  let remainingQuery = ` ${normalizedQuery} `;
+  const requiredGroups = [];
+  for (const entry of BILINGUAL_KEYWORD_SYNONYMS) {
+    const marker = ` ${entry.phrase} `;
+    if (remainingQuery.includes(marker)) {
+      requiredGroups.push(entry.alternatives);
+      remainingQuery = remainingQuery.replaceAll(marker, ' ');
+    }
+  }
+
+  const plainTokens = remainingQuery
+    .trim()
+    .split(/\s+/)
+    .filter((tok) => tok && !TOKEN_FILTER_GLUE_WORDS.has(tok) && (tok.length >= 2 || /^\d+$/.test(tok)));
+
+  if (requiredGroups.length === 0 && plainTokens.length === 0) {
+    return products;
+  }
+
+  const matched = [];
+  for (const product of products) {
+    const nameBrandNorm = normalizeVietnameseText(`${product?.name || ''} ${product?.brand || ''}`);
+    const specValues =
+      product?.specs && typeof product.specs === 'object'
+        ? Object.values(product.specs)
+            .filter((val) => typeof val === 'string' || typeof val === 'number')
+            .join(' ')
+        : '';
+    const fullNorm = normalizeVietnameseText(`${product?.name || ''} ${product?.brand || ''} ${product?.description || ''} ${specValues}`);
+
+    const nameWords = nameBrandNorm ? nameBrandNorm.split(' ') : [];
+    const fullWords = fullNorm ? fullNorm.split(' ') : [];
+
+    // Kiểm tra mọi cụm đồng nghĩa đều xuất hiện trong toàn bộ thông tin sản phẩm
+    const groupsMatchFull = requiredGroups.every((alts) =>
+      alts.some((alt) => ` ${fullNorm} `.includes(` ${alt} `)),
+    );
+    if (!groupsMatchFull) continue;
+
+    // Kiểm tra mọi token từ khóa đều xuất hiện trong sản phẩm
+    const tokensMatchFull = plainTokens.every((tok) => matchesNormalizedToken(fullWords, tok));
+    if (!tokensMatchFull) continue;
+
+    const tokensMatchName = plainTokens.every((tok) => matchesNormalizedToken(nameWords, tok));
+    const groupsMatchName = requiredGroups.every((alts) =>
+      alts.some((alt) => ` ${nameBrandNorm} `.includes(` ${alt} `)),
+    );
+    const nameHit = tokensMatchName && groupsMatchName ? 1 : 0;
+
+    // Bỏ qua mô tả phủ định như "thiết kế không quạt tản nhiệt" khi tên sản phẩm không chứa từ khóa
+    if (
+      nameHit === 0 &&
+      (` ${fullNorm} `.includes(` khong ${normalizedQuery} `) || ` ${fullNorm} `.includes(` khong co ${normalizedQuery} `))
+    ) {
+      continue;
+    }
+
+    matched.push({
+      product,
+      nameHit,
+    });
+  }
+
+  // Đưa sản phẩm khớp trực tiếp ở tên/hãng lên trước sản phẩm chỉ khớp ở mô tả
+  matched.sort((a, b) => b.nameHit - a.nameHit);
+  return matched.map((entry) => entry.product);
+}
+
+// Tập từ đồng nghĩa chung của từng subType để loại bỏ phần q lặp thừa từ LLM làm sót sản phẩm tên tiếng Anh
+const REDUNDANT_SUBTYPE_WORDS = {
+  headphone: new Set(['tai', 'nghe', 'headphone', 'headphones', 'earphone', 'earphones', 'earbud', 'earbuds', 'headset', 'bluetooth', 'khong', 'day', 'wireless', 'true', 'tws']),
+  speaker: new Set(['loa', 'speaker', 'speakers', 'bluetooth', 'khong', 'day', 'wireless', 'di', 'dong', 'thong', 'minh', 'smart']),
+  mouse: new Set(['chuot', 'mouse', 'khong', 'day', 'wireless', 'van', 'phong', 'gaming']),
+  keyboard: new Set(['ban', 'phim', 'keyboard', 'co', 'khong', 'day', 'wireless', 'gaming']),
+  watch: new Set(['dong', 'ho', 'thong', 'minh', 'smartwatch', 'smart', 'watch']),
+  powerbank: new Set(['pin', 'sac', 'du', 'phong', 'powerbank', 'power', 'bank', 'battery', 'pack']),
+  charger: new Set(['cu', 'bo', 'cap', 'day', 'tram', 'de', 'sac', 'nhanh', 'khong', 'wireless', 'charger', 'adapter']),
+  storage: new Set(['o', 'cung', 'ssd', 'hdd', 'di', 'dong', 'roi', 'gan', 'ngoai', 'portable', 'external', 'hard', 'drive']),
+  case: new Set(['op', 'lung', 'case', 'bao', 'da']),
+  hub: new Set(['hub', 'dock', 'docking', 'chuyen', 'doi', 'cong', 'bo']),
+  stylus: new Set(['but', 'cam', 'ung', 'stylus', 'pencil']),
+  selfie_camera: new Set(['gay', 'den', 'selfie', 'chup', 'anh', 'tu', 'suong', 'monopod', 'tripod', 'chan', 'may']),
+  laptop: new Set(['laptop', 'may', 'tinh', 'xach', 'tay', 'ultrabook', 'gaming', 'van', 'phong', 'hoc', 'tap']),
+  tablet: new Set(['may', 'tinh', 'bang', 'tablet']),
+  monitor: new Set(['man', 'hinh', 'monitor', 'roi']),
+};
+
+const GENERIC_PLACEHOLDER_QUERIES = new Set([
+  'may',
+  'san pham',
+  'thiet bi',
+  'dien thoai',
+  'smartphone',
+  'laptop',
+  'phu kien',
+  'chup anh',
+  'chup anh dep',
+  'choi game',
+  'pin trau',
+  'man hinh dep',
+  'cau hinh manh',
+  'cau hinh khung',
+  'van phong',
+  'hoc tap',
+  'mong nhe',
+  'gia re',
+  'sinh vien',
+]);
+
+// Làm sạch trường q từ LLM để bỏ từ khóa lặp lại danh mục/nhóm con/hãng/nhu cầu chung
+export function cleanAssistantQuery(rawQuery, { subType, brand } = {}) {
+  if (typeof rawQuery !== 'string' || !rawQuery.trim()) return undefined;
+  const fullNorm = normalizeVietnameseText(rawQuery);
+  if (!fullNorm || GENERIC_PLACEHOLDER_QUERIES.has(fullNorm)) return undefined;
+
+  const subWords = subType ? REDUNDANT_SUBTYPE_WORDS[subType] || new Set() : new Set();
+  const brandWords = new Set(normalizeVietnameseText(brand || '').split(/\s+/).filter(Boolean));
+
+  const keptTokens = [];
+  for (const rawTok of rawQuery.trim().split(/\s+/)) {
+    const lowerTok = rawTok.toLowerCase();
+    const normTok = normalizeVietnameseText(rawTok);
+    if (!normTok) continue;
+    if (ACCENT_SAFE_STOPWORDS.has(lowerTok) || TOKEN_FILTER_GLUE_WORDS.has(normTok)) continue;
+    if (subWords.has(normTok)) continue;
+    if (brandWords.has(normTok)) continue;
+    keptTokens.push(rawTok);
+  }
+
+  const cleaned = keptTokens.join(' ').trim();
+  const cleanedNorm = normalizeVietnameseText(cleaned);
+  if (cleanedNorm.length < 2 || GENERIC_PLACEHOLDER_QUERIES.has(cleanedNorm)) {
+    return undefined;
+  }
+  return cleaned;
+}
+
+const PRICE_UNIT_SOURCE = 'tr(?:i(?:ệu|eu|uệ|ue|êụ|eụ)|ệu|ịu)?|củ|cu|k|nghìn|nghin|ngàn|ngan|vnđ|vnd|đ';
+const PRICE_UNIT_BOUNDARY = '(?=$|[\\s,;.)!?/-])';
+const RANGE_PRICE_REGEX = new RegExp(
+  `(?:(?:từ|tu)\\s*)?(\\d+(?:[.,]\\d+)?)\\s*(${PRICE_UNIT_SOURCE})?\\s*(?:đến|den|tới|toi|-|–)\\s*(\\d+(?:[.,]\\d+)?)\\s*(${PRICE_UNIT_SOURCE})${PRICE_UNIT_BOUNDARY}`,
+  'i',
+);
+const BELOW_PRICE_REGEX = new RegExp(
+  `(?:dưới|duoi|nhỏ\\s+hơn|nho\\s+hon|ít\\s+hơn|it\\s+hon|<)\\s*(\\d+(?:[.,]\\d+)?)\\s*(${PRICE_UNIT_SOURCE})(\\d)?${PRICE_UNIT_BOUNDARY}`,
+  'i',
+);
+const MAX_PRICE_REGEX = new RegExp(
+  `(?:tối\\s+đa|toi\\s+da|không\\s+quá|khong\\s+qua|không\\s+vượt\\s+quá|khong\\s+vuot\\s+qua|<=|tầm|tam|khoảng|khoang|trong\\s+tầm|trong\\s+tam|ngân\\s+sách|ngan\\s+sach)\\s*(\\d+(?:[.,]\\d+)?)\\s*(${PRICE_UNIT_SOURCE})(\\d)?${PRICE_UNIT_BOUNDARY}`,
+  'i',
+);
+const MIN_PRICE_REGEX = new RegExp(
+  `(?:trên|tren|từ|tu|tối\\s+thiểu|toi\\s+thieu|>=)\\s*(\\d+(?:[.,]\\d+)?)\\s*(${PRICE_UNIT_SOURCE})(\\d)?${PRICE_UNIT_BOUNDARY}(?:\\s*(?:trở\\s+lên|tro\\s+len))?`,
+  'i',
+);
+const BARE_PRICE_REGEX = new RegExp(
+  `(?:^|[\\s,;(.])(\\d+(?:[.,]\\d+)?)\\s*(${PRICE_UNIT_SOURCE})(\\d)?${PRICE_UNIT_BOUNDARY}`,
+  'i',
+);
+
+// Trích xuất cụm từ khóa sản phẩm mới (lớp 2) khi câu hỏi không khớp danh mục/nhóm con cố định nào
+function extractFallbackKeyword(rawText, { brand, excludedBrands } = {}) {
+  let working = String(rawText || '').trim();
+  if (!working) return null;
+
+  // Bỏ các đoạn giá, RAM, nhu cầu chung và hãng đã được trích xuất thành bộ lọc có cấu trúc
+  working = working
+    .replace(RANGE_PRICE_REGEX, ' ')
+    .replace(BELOW_PRICE_REGEX, ' ')
+    .replace(MAX_PRICE_REGEX, ' ')
+    .replace(MIN_PRICE_REGEX, ' ')
+    .replace(BARE_PRICE_REGEX, ' ')
+    .replace(/(?:ram\s*(?:ít nhất|từ|>=|tối thiểu)?\s*\d+\s*gb|\d+\s*gb\s*ram)/gi, ' ')
+    .replace(FALLBACK_STRIP_PHRASES_REGEX, ' ');
+
+  const brandsToStrip = [brand, ...(Array.isArray(excludedBrands) ? excludedBrands : [])].filter(Boolean);
+  for (const b of brandsToStrip) {
+    const escaped = String(b).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    working = working.replace(new RegExp(`\\b${escaped}\\b`, 'gi'), ' ');
+  }
+
+  // Giữ nguyên dấu tiếng Việt khi lọc từ dừng để không mất các danh từ như "giá đỡ", "đế", "đèn", "thẻ nhớ", "miếng dán"
+  const rawTokens = working
+    .replace(/[?!.,;:()[\]{}"'“”]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+
+  const kept = [];
+  for (let i = 0; i < rawTokens.length; i += 1) {
+    const token = rawTokens[i];
+    const lowerTok = token.toLowerCase();
+    const normTok = normalizeVietnameseText(token);
+    if (!normTok) continue;
+    if (/^\d+$/.test(normTok)) continue;
+    // Giữ từ "giá" khi đi kèm "đỡ" ("giá đỡ"), còn lại bỏ từ "giá" đứng riêng
+    const nextLower = String(rawTokens[i + 1] || '').toLowerCase();
+    if ((lowerTok === 'giá' || lowerTok === 'gia') && nextLower !== 'đỡ' && nextLower !== 'do') {
+      continue;
+    }
+    if (ACCENT_SAFE_STOPWORDS.has(lowerTok)) continue;
+    kept.push(token);
+  }
+
+  if (kept.length === 0 || kept.length > 5) return null;
+  const result = kept.join(' ').trim();
+  const resultNorm = normalizeVietnameseText(result);
+  if (resultNorm.length < 2 || GENERIC_PLACEHOLDER_QUERIES.has(resultNorm)) {
+    return null;
+  }
+  return result;
 }
 
 // Bộ trích xuất luật tiếng Việt giúp nhận diện lệnh nhanh và bổ trợ bộ lọc cho LLM
@@ -299,10 +876,8 @@ export function extractRuleFilters(text) {
   if (/(?:bỏ giới hạn giá|bo gioi han gia|không giới hạn giá|khong gioi han gia|bỏ lọc giá|bo loc gia|mọi mức giá|moi muc gia)/.test(lower)) {
     clear.push('minPrice', 'maxPrice', 'maxPriceExclusive');
   } else {
-    // Bắt khoảng giá từ X đến Y (có dấu và không dấu)
-    const rangeRegex =
-      /(?:(?:từ|tu)\s*)?(\d+(?:[.,]\d+)?)\s*(tr|triệu|trieu|củ|cu|k|nghìn|nghin|ngàn|ngan|đ|vnd)?\s*(?:đến|den|tới|toi|-|–)\s*(\d+(?:[.,]\d+)?)\s*(tr|triệu|trieu|củ|cu|k|nghìn|nghin|ngàn|ngan|đ|vnd)/i;
-    const rangeMatch = lower.match(rangeRegex);
+    // Bắt khoảng giá từ X đến Y (có dấu, không dấu và biến thể gõ sai dấu)
+    const rangeMatch = lower.match(RANGE_PRICE_REGEX);
     if (rangeMatch) {
       const unitFallback = rangeMatch[2] || rangeMatch[4];
       const minVal = parseVietnamesePrice(rangeMatch[1], unitFallback);
@@ -313,23 +888,19 @@ export function extractRuleFilters(text) {
         set.maxPriceExclusive = false;
       }
     } else {
-      // Bắt ngưỡng giá dưới (loại trừ biên trên, hỗ trợ không dấu)
-      const belowRegex =
-        /(?:dưới|duoi|nhỏ hơn|nho hon|ít hơn|it hon|<)\s*(\d+(?:[.,]\d+)?)\s*(tr|triệu|trieu|củ|cu|k|nghìn|nghin|ngàn|ngan|đ|vnd)/i;
-      const belowMatch = lower.match(belowRegex);
+      // Bắt ngưỡng giá dưới (loại trừ biên trên, hỗ trợ không dấu và biến thể triuệ)
+      const belowMatch = lower.match(BELOW_PRICE_REGEX);
       if (belowMatch) {
-        const maxVal = parseVietnamesePrice(belowMatch[1], belowMatch[2]);
+        const maxVal = parseVietnamesePrice(belowMatch[1], belowMatch[2], belowMatch[3]);
         if (maxVal !== null) {
           set.maxPrice = maxVal;
           set.maxPriceExclusive = true;
         }
       } else {
-        // Bắt ngưỡng giá tối đa / không quá (bao gồm biên trên, hỗ trợ không dấu)
-        const maxRegex =
-          /(?:tối đa|toi da|không quá|khong qua|không vượt quá|khong vuot qua|<=|tầm|tam|khoảng|khoang|trong tầm|trong tam|ngân sách|ngan sach)\s*(\d+(?:[.,]\d+)?)\s*(tr|triệu|trieu|củ|cu|k|nghìn|nghin|ngàn|ngan|đ|vnd)/i;
-        const maxMatch = lower.match(maxRegex);
+        // Bắt ngưỡng giá tối đa / tầm / khoảng (bao gồm biên trên)
+        const maxMatch = lower.match(MAX_PRICE_REGEX);
         if (maxMatch) {
-          const maxVal = parseVietnamesePrice(maxMatch[1], maxMatch[2]);
+          const maxVal = parseVietnamesePrice(maxMatch[1], maxMatch[2], maxMatch[3]);
           if (maxVal !== null) {
             set.maxPrice = maxVal;
             set.maxPriceExclusive = false;
@@ -338,13 +909,23 @@ export function extractRuleFilters(text) {
       }
 
       // Bắt ngưỡng giá tối thiểu (hỗ trợ không dấu)
-      const minRegex =
-        /(?:trên|tren|từ|tu|tối thiểu|toi thieu|>=)\s*(\d+(?:[.,]\d+)?)\s*(tr|triệu|trieu|củ|cu|k|nghìn|nghin|ngàn|ngan|đ|vnd)(?:\s*(?:trở lên|tro len))?/i;
-      const minMatch = lower.match(minRegex);
+      const minMatch = lower.match(MIN_PRICE_REGEX);
       if (minMatch && set.maxPrice === undefined) {
-        const minVal = parseVietnamesePrice(minMatch[1], minMatch[2]);
+        const minVal = parseVietnamesePrice(minMatch[1], minMatch[2], minMatch[3]);
         if (minVal !== null) {
           set.minPrice = minVal;
+        }
+      }
+
+      // Bắt mức giá viết trần không kèm giới từ (ví dụ "tai nghe 2 triệu", "chuột 1tr5"), bỏ qua số nhỏ như 4K
+      if (set.minPrice === undefined && set.maxPrice === undefined) {
+        const bareMatch = lower.match(BARE_PRICE_REGEX);
+        if (bareMatch) {
+          const bareVal = parseVietnamesePrice(bareMatch[1], bareMatch[2], bareMatch[3]);
+          if (bareVal !== null && bareVal >= 50_000) {
+            set.maxPrice = bareVal;
+            set.maxPriceExclusive = false;
+          }
         }
       }
     }
@@ -357,13 +938,22 @@ export function extractRuleFilters(text) {
     set.sortBy = 'price_desc';
   }
 
-  // Bắt danh mục thật của cửa hàng (Điện thoại, Laptop, Phụ kiện, hỗ trợ không dấu)
-  if (/(?:điện thoại|dien thoai|smartphone|iphone|di động|di dong)/.test(lower)) {
-    set.category = 'Điện thoại';
-  } else if (/(?:laptop|máy tính xách tay|may tinh xach tay|macbook|ultrabook|máy tính bảng|may tinh bang|tablet|ipad|màn hình|man hinh|monitor)/.test(lower)) {
-    set.category = 'Laptop';
-  } else if (/(?:phụ kiện|phu kien|tai nghe|airpods|chuột|chuot|bàn phím|ban phim|sạc dự phòng|sac du phong|củ sạc|cu sac|cáp sạc|cap sac|ổ cứng|o cung|ssd rời|ssd roi)/.test(lower)) {
+  // Ưu tiên nhận diện phụ kiện cụ thể trước để "ốp lưng iPhone", "hub cho MacBook", "ổ cứng di động" không nhầm sang Điện thoại/Laptop
+  const accessorySubType = detectAccessorySubType(lower);
+  const hasExtraAccessoryTerm = GENERAL_EXTRA_ACCESSORY_REGEX.test(lower);
+  const mentionsGenericAccessory = /(?:phụ\s+kiện|phu\s+kien)/i.test(lower);
+  const laptopSubType = accessorySubType || hasExtraAccessoryTerm ? null : detectLaptopSubType(lower);
+
+  if (accessorySubType) {
     set.category = 'Phụ kiện';
+    set.subType = accessorySubType;
+  } else if (hasExtraAccessoryTerm || mentionsGenericAccessory) {
+    set.category = 'Phụ kiện';
+  } else if (PHONE_QUERY_REGEX.test(lower)) {
+    set.category = 'Điện thoại';
+  } else if (laptopSubType) {
+    set.category = 'Laptop';
+    set.subType = laptopSubType;
   }
 
   // Bắt hãng bị loại trừ và hãng được chọn (có dấu và không dấu)
@@ -448,6 +1038,35 @@ export function extractRuleFilters(text) {
     set.needs !== undefined;
   if (isBroadListingQuery && !hasNewNarrowFilter) {
     clear.push('brand', 'excludedBrands', 'minPrice', 'maxPrice', 'maxPriceExclusive', 'minRamGb', 'q', 'needs', 'sortBy');
+    // Chỉ xóa subType cũ khi khách muốn liệt kê chung cả danh mục mà không nêu nhóm con mới
+    if (!set.subType) {
+      clear.push('subType');
+    }
+  }
+
+  // Nhận diện câu hỏi tìm kiếm mới độc lập (không phải câu lọc tiếp trên kết quả cũ)
+  const isRefinementQuery =
+    clear.length > 0 ||
+    excludedBrands.length > 0 ||
+    /(?:trừ|tru|ngoại trừ|ngoai tru|chỉ lấy|chi lay|chỉ\s+\w+\s+thôi|chi\s+\w+\s+thoi|rẻ hơn|re hon|đắt hơn|dat hon|mạnh hơn|manh hon|tốt hơn|tot hon|còn con nào|con con nao|còn máy nào|con may nao|mẫu khác|mau khac|con khác|con khac|thêm tiêu chí|them tieu chi|đổi sang hãng|doi sang hang|bỏ giới hạn|bo gioi han)/.test(
+      lower,
+    );
+
+  // Lớp 2: trích xuất từ khóa tự do cho phụ kiện loại mới (ngoài 12 nhóm) khi không phải lệnh lọc tiếp hay liệt kê chung
+  const shouldExtractFallbackKeyword =
+    quickIntent === null &&
+    !isRefinementQuery &&
+    !isBroadListingQuery &&
+    !set.subType &&
+    set.category !== 'Điện thoại';
+  if (shouldExtractFallbackKeyword) {
+    const fallbackQ = extractFallbackKeyword(raw, {
+      brand: set.brand,
+      excludedBrands: set.excludedBrands,
+    });
+    if (fallbackQ) {
+      set.q = fallbackQ;
+    }
   }
 
   // Nhận diện người dùng đã nêu mục đích sử dụng cụ thể (kể cả ngoài 5 nhóm NEED_MAP như chụp ảnh, văn phòng)
@@ -457,21 +1076,16 @@ export function extractRuleFilters(text) {
       lower,
     );
 
-  // Nhận diện câu hỏi có nhắc tên dòng sản phẩm cụ thể (không cần hỏi lại loại thiết bị)
+  // Nhận diện câu hỏi có nhắc tên dòng sản phẩm hoặc phụ kiện cụ thể (không cần hỏi lại loại thiết bị)
   const hasExplicitProductHint =
     set.category !== undefined ||
+    set.subType !== undefined ||
     set.brand !== undefined ||
+    set.q !== undefined ||
     /(?:galaxy|redmi|poco|pixel|thinkpad|ideapad|vivobook|zenbook|legion|inspiron|xps|pavilion|surface|buds|watch|pencil|hub|dock|ssd|ram|chip|màn hình|man hinh)/.test(
       lower,
     );
 
-  // Nhận diện câu hỏi tìm kiếm mới độc lập (không phải câu lọc tiếp trên kết quả cũ)
-  const isRefinementQuery =
-    clear.length > 0 ||
-    excludedBrands.length > 0 ||
-    /(?:trừ|tru|ngoại trừ|ngoai tru|chỉ lấy|chi lay|chỉ\s+\w+\s+thôi|chi\s+\w+\s+thoi|rẻ hơn|re hon|đắt hơn|dat hon|mạnh hơn|manh hon|tốt hơn|tot hon|còn con nào|con con nao|còn máy nào|con may nao|mẫu khác|mau khac|con khác|con khac|thêm tiêu chí|them tieu chi|đổi sang hãng|doi sang hang|bỏ giới hạn|bo gioi han)/.test(
-      lower,
-    );
   const isStandaloneNewQuery =
     !isRefinementQuery &&
     quickIntent === null &&
@@ -488,17 +1102,27 @@ export function extractRuleFilters(text) {
     isBroadListing: isBroadListingQuery,
     hasUseCaseMention,
     hasExplicitProductHint,
-    laptopSubType: detectLaptopSubType(lower),
+    laptopSubType,
+    accessorySubType,
     positions,
     quantity,
   };
 }
 
-// Gộp bộ lọc cũ với thay đổi mới (set/clear), hỗ trợ reset hoàn toàn khi chuyển chủ đề hoặc đổi danh mục
+// Gộp bộ lọc cũ với thay đổi mới (set/clear), tự reset khi chuyển chủ đề, đổi danh mục hoặc đổi nhóm phụ kiện
 export function mergeFilters(prev = {}, set = {}, clear = [], { resetPrevious = false } = {}) {
   const prevObj = prev && typeof prev === 'object' ? prev : {};
   const isCategorySwitched = Boolean(set?.category && prevObj.category && set.category !== prevObj.category);
-  const next = resetPrevious || isCategorySwitched ? {} : { ...prevObj };
+  const isSubTypeSwitched = Boolean(set?.subType && prevObj.subType && set.subType !== prevObj.subType);
+  const isSwitchedFromKeywordToSubType = Boolean(set?.subType && prevObj.q && !prevObj.subType);
+  const isSwitchedToNewKeyword = Boolean(
+    set?.q &&
+      ((prevObj.subType && !set?.subType) ||
+        (prevObj.q && normalizeVietnameseText(set.q) !== normalizeVietnameseText(prevObj.q))),
+  );
+  const shouldReset =
+    resetPrevious || isCategorySwitched || isSubTypeSwitched || isSwitchedFromKeywordToSubType || isSwitchedToNewKeyword;
+  const next = shouldReset ? {} : { ...prevObj };
 
   if (Array.isArray(clear)) {
     for (const key of clear) {

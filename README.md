@@ -6,17 +6,48 @@ Website thương mại điện tử bán đồ công nghệ (điện thoại, la
 
 Yêu cầu: Node.js 22.9+ (cần `--env-file-if-exists`), Docker.
 
+### Cài đặt ban đầu & bật MongoDB (chạy 1 lần tại thư mục gốc repo)
+
 ```bash
-docker compose up -d --wait        # MongoDB replica set (cần cho transaction)
+docker compose up -d --wait        # MongoDB replica set chạy nền (cần cho transaction)
 cd backend
 npm install
 npm run seed                       # dữ liệu mẫu, chạy lại an toàn
-npm run dev                        # API tại http://localhost:4000
+cd ../frontend
+npm install
 ```
+
+### Khởi chạy hệ thống (cần 3 terminal, hoặc 2 terminal nếu không dùng Chatbot AI)
+
+Mở từng terminal tại thư mục gốc repo và chạy theo thứ tự:
+
+**Terminal 1 — Backend API (`http://localhost:4000`):**
+
+```bash
+cd backend
+npm run dev
+```
+
+**Terminal 2 — Frontend Web (`http://localhost:3000`):**
+
+```bash
+cd frontend
+npm run dev:http
+```
+
+*(Để chạy bản production mượt hơn khi demo, chạy `npm run build` rồi `npm run start` trong `frontend/`.)*
+
+**Terminal 3 — Ollama AI (`http://127.0.0.1:11434`, tùy chọn — chỉ cần khi bật `CHAT_ENABLED=true`):**
+
+```bash
+ollama serve
+```
+
+*(Chạy ở thư mục bất kỳ; lần đầu cần tải model 1 lần bằng `ollama pull qwen3:4b`. Không cần mở thêm terminal này nếu Ollama đã chạy nền sẵn.)*
 
 Lưu ý: `npm run dev`/`npm run seed` đặt `NODE_ENV=development`. `npm start` (không đặt NODE_ENV) bắt buộc phải có `JWT_SECRET`, nếu không server từ chối khởi động; `SHIPPING_FEE` phải là số nguyên không âm.
 
-Chạy test (cần MongoDB đang chạy, dùng DB `webbanhang_test`): `npm test`.
+Chạy test (cần MongoDB đang chạy, dùng DB `webbanhang_test`): trong `backend/` chạy `npm test`.
 
 ## Kiểm thử thanh toán tự động (SePay Webhook)
 
@@ -66,22 +97,7 @@ CHAT_CLEANUP_BATCH_SIZE=100
 
 ### 3. Khởi chạy đầy đủ
 
-```bash
-# Terminal 1: MongoDB replica set (tại thư mục gốc repo)
-docker compose up -d --wait
-
-# Terminal 2: Ollama local
-ollama serve
-
-# Terminal 3: Backend API (http://localhost:4000)
-cd backend
-npm run dev
-
-# Terminal 4: Frontend Web (http://localhost:3000)
-cd frontend
-npm install
-npm run dev:http
-```
+Sau khi bật MongoDB nền (`docker compose up -d --wait`), mở **3 terminal** (Backend, Frontend, Ollama) theo đúng hướng dẫn ở mục **Chạy nhanh** phía trên.
 
 ### 4. Kiểm thử chatbot (không cần Ollama đang chạy)
 

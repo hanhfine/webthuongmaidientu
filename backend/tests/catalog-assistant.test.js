@@ -3,9 +3,14 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildProductCard,
+  cleanAssistantQuery,
   compareProducts,
+  detectAccessorySubType,
+  detectLaptopSubType,
   extractAllowedSpecs,
   extractRuleFilters,
+  filterByAccessorySubType,
+  filterByKeywordTokens,
   filterByLaptopSubType,
   mergeFilters,
   rankProductsDeterministic,
@@ -266,5 +271,195 @@ describe('catalogAssistant - trích xuất luật và xếp hạng tất định
       guestContext: { filters: {} },
     });
     assert.equal(parsed.success, false);
+
+    // Chấp nhận subType hợp lệ trong guestContext.filters và từ chối giá trị ngoài enum
+    const okSubType = chatMessageRequestSchema.safeParse({
+      requestId: '550e8400-e29b-41d4-a716-446655440000',
+      text: 'trừ Apple',
+      guestContext: { filters: { category: 'Phụ kiện', subType: 'headphone', maxPrice: 5_000_000 } },
+    });
+    assert.equal(okSubType.success, true);
+
+    const badSubType = chatMessageRequestSchema.safeParse({
+      requestId: '550e8400-e29b-41d4-a716-446655440000',
+      text: 'trừ Apple',
+      guestContext: { filters: { category: 'Phụ kiện', subType: 'invalid_type' } },
+    });
+    assert.equal(badSubType.success, false);
+  });
+});
+
+describe('catalogAssistant - lọc phụ kiện 2 lớp, sửa lỗi gõ giá và từ khóa phụ kiện mới', () => {
+  it('nhận diện đủ 12 nhóm phụ kiện và không nhầm với điện thoại/laptop khi có từ đi kèm', () => {
+    const cases = [
+      ['tai nghe tầm 1 triuệ', 'Phụ kiện', 'headphone'],
+      ['loa bluetooth di động dưới 4 triệu', 'Phụ kiện', 'speaker'],
+      ['chuột gaming không dây', 'Phụ kiện', 'mouse'],
+      ['bàn phím cơ keychron', 'Phụ kiện', 'keyboard'],
+      ['đồng hồ thông minh Apple Watch', 'Phụ kiện', 'watch'],
+      ['pin sạc dự phòng 20000mAh', 'Phụ kiện', 'powerbank'],
+      ['củ sạc nhanh cho MacBook', 'Phụ kiện', 'charger'],
+      ['sạc iPhone chính hãng', 'Phụ kiện', 'charger'],
+      ['ổ cứng SSD di động 2TB', 'Phụ kiện', 'storage'],
+      ['ốp lưng iPhone 12 MagSafe', 'Phụ kiện', 'case'],
+      ['hub chuyển đổi USB-C cho MacBook', 'Phụ kiện', 'hub'],
+      ['bút cảm ứng Apple Pencil cho iPad', 'Phụ kiện', 'stylus'],
+      ['gậy selfie monopod', 'Phụ kiện', 'selfie_camera'],
+    ];
+
+    for (const [query, expectedCategory, expectedSubType] of cases) {
+      const rule = extractRuleFilters(query);
+      assert.equal(rule.set.category, expectedCategory, `Sai category cho: ${query}`);
+      assert.equal(rule.set.subType, expectedSubType, `Sai subType cho: ${query}`);
+    }
+
+    // Không nhầm tính năng của điện thoại/laptop thành phụ kiện rời
+    const phoneFastCharge = extractRuleFilters('tìm điện thoại pin trâu sạc nhanh');
+    assert.equal(phoneFastCharge.set.category, 'Điện thoại');
+    assert.equal(phoneFastCharge.set.subType, undefined);
+
+    const laptopSsd = extractRuleFilters('tìm laptop SSD 512GB màn hình OLED');
+    assert.equal(laptopSsd.set.category, 'Laptop');
+    assert.equal(laptopSsd.set.subType, 'laptop');
+    assert.equal(detectLaptopSubType('tìm laptop màn hình OLED 120Hz'), 'laptop');
+    assert.equal(detectLaptopSubType('màn hình rời 27 inch cho laptop'), 'monitor');
+    assert.equal(detectAccessorySubType('điện thoại loa to pin trâu'), null);
+  });
+
+  it('lọc nghiêm ngặt theo nhóm phụ kiện, tuyệt đối không fallback sang gậy selfie hay sạc dự phòng', () => {
+    const accessories = [
+      { _id: '1', name: 'Selfie Stick Monopod', price: 320_000 },
+      { _id: '2', name: 'Apple iPhone Charger', price: 500_000 },
+      { _id: '3', name: 'Pin Sạc Dự Phòng Anker 737 PowerCore', price: 2_690_000 },
+      { _id: '4', name: 'Trạm Sạc Không Dây 3-trong-1 Anker MagGo', description: 'Sạc cho iPhone, Apple Watch và AirPods', price: 2_190_000 },
+      { _id: '5', name: 'Beats Flex Wireless Earphones', price: 1_250_000 },
+      { _id: '6', name: 'Apple HomePod Mini Cosmic Grey', price: 2_500_000 },
+      { _id: '7', name: 'Sản phẩm Test Thanh Toán VietQR (2K)', price: 2_000 },
+    ];
+
+    // Khi lọc trong nhóm giá <= 1 triệu không có tai nghe -> phải trả rỗng thay vì trả Selfie Stick
+    const under1m = accessories.filter((p) => p.price <= 1_000_000);
+    assert.deepEqual(filterByAccessorySubType(under1m, 'headphone'), []);
+
+    // Tai nghe chỉ khớp Beats Flex, không bị nhầm Trạm Sạc nhắc "AirPods" trong mô tả
+    assert.deepEqual(
+      filterByAccessorySubType(accessories, 'headphone').map((p) => p._id),
+      ['5'],
+    );
+    // Củ sạc chỉ khớp Charger và Trạm Sạc, không lẫn Pin Sạc Dự Phòng
+    assert.deepEqual(
+      filterByAccessorySubType(accessories, 'charger').map((p) => p._id),
+      ['2', '4'],
+    );
+    assert.deepEqual(
+      filterByAccessorySubType(accessories, 'powerbank').map((p) => p._id),
+      ['3'],
+    );
+    assert.deepEqual(
+      filterByAccessorySubType(accessories, 'speaker').map((p) => p._id),
+      ['6'],
+    );
+    assert.deepEqual(
+      filterByAccessorySubType(accessories, 'selfie_camera').map((p) => p._id),
+      ['1'],
+    );
+  });
+
+  it('nhận diện đúng lỗi gõ giá "1 triuệ", số thập phân "1.5tr", viết tắt "2tr5" và bỏ qua "4K"', () => {
+    const rTypo = extractRuleFilters('tai nghe tầm 1 triuệ');
+    assert.equal(rTypo.set.category, 'Phụ kiện');
+    assert.equal(rTypo.set.subType, 'headphone');
+    assert.equal(rTypo.set.maxPrice, 1_000_000);
+    assert.equal(rTypo.set.maxPriceExclusive, false);
+
+    const rDecimal = extractRuleFilters('tai nghe dưới 1.5tr');
+    assert.equal(rDecimal.set.maxPrice, 1_500_000);
+    assert.equal(rDecimal.set.maxPriceExclusive, true);
+
+    const rShort = extractRuleFilters('loa bluetooth 2tr5');
+    assert.equal(rShort.set.subType, 'speaker');
+    assert.equal(rShort.set.maxPrice, 2_500_000);
+
+    const r4k = extractRuleFilters('màn hình 4K');
+    assert.equal(r4k.set.category, 'Laptop');
+    assert.equal(r4k.set.subType, 'monitor');
+    assert.equal(r4k.set.maxPrice, undefined);
+  });
+
+  it('lớp 2 hỗ trợ phụ kiện loại mới thêm vào DB sau này (không dấu, nhiều từ, đồng nghĩa Việt-Anh)', () => {
+    const rFan = extractRuleFilters('tìm quạt tản nhiệt dưới 500k');
+    assert.equal(rFan.set.category, 'Phụ kiện');
+    assert.equal(rFan.set.subType, undefined);
+    assert.equal(rFan.set.maxPrice, 500_000);
+    assert.equal(rFan.set.q, 'quạt tản nhiệt');
+
+    const rStand = extractRuleFilters('giá đỡ laptop dưới 500k');
+    assert.equal(rStand.set.category, 'Phụ kiện');
+    assert.equal(rStand.set.q, 'giá đỡ laptop');
+
+    const rCard = extractRuleFilters('thẻ nhớ 128GB');
+    assert.equal(rCard.set.category, 'Phụ kiện');
+    assert.equal(rCard.set.q, 'thẻ nhớ 128GB');
+
+    const futureCatalog = [
+      { _id: 'f1', name: 'Quạt Tản Nhiệt Sò Lạnh Memo DL05', brand: 'Memo', description: 'Làm mát điện thoại gaming' },
+      { _id: 'f2', name: 'Balo Laptop Chống Sốc Tomtoc 16 inch', brand: 'Tomtoc', description: 'Chống nước nhẹ' },
+      { _id: 'f3', name: 'Apple AirPods Max Silver', brand: 'Apple', description: 'Premium over-ear headphones with active noise cancellation' },
+      { _id: 'f4', name: 'Tai nghe Chụp Tai Sony WH-1000XM5 Chống Ồn Chủ Động', brand: 'Sony', description: 'Chống ồn ANC' },
+    ];
+
+    // Khớp từ khóa không dấu và không liền kề
+    assert.deepEqual(
+      filterByKeywordTokens(futureCatalog, 'quat tan nhiet').map((p) => p._id),
+      ['f1'],
+    );
+    assert.deepEqual(
+      filterByKeywordTokens(futureCatalog, 'balo chong soc').map((p) => p._id),
+      ['f2'],
+    );
+    // Khớp đồng nghĩa Việt-Anh ("chụp tai" -> "over-ear", "chống ồn" -> "noise cancellation")
+    assert.deepEqual(
+      filterByKeywordTokens(futureCatalog, 'chụp tai').map((p) => p._id).sort(),
+      ['f3', 'f4'],
+    );
+    assert.deepEqual(
+      filterByKeywordTokens(futureCatalog, 'chống ồn').map((p) => p._id).sort(),
+      ['f3', 'f4'],
+    );
+    // Không tìm thấy món không tồn tại -> trả rỗng (kể cả khi mô tả sản phẩm khác có cụm phủ định "không quạt tản nhiệt")
+    assert.deepEqual(filterByKeywordTokens(futureCatalog, 'máy giặt'), []);
+    const negatedCatalog = [
+      { _id: 'm1', name: 'MacBook Air M3', brand: 'Apple', description: 'Thiết kế không quạt tản nhiệt hoàn toàn yên tĩnh' },
+    ];
+    assert.deepEqual(filterByKeywordTokens(negatedCatalog, 'quạt tản nhiệt'), []);
+  });
+
+  it('cleanAssistantQuery và mergeFilters giữ đúng ngữ cảnh phụ kiện nhiều lượt', () => {
+    assert.equal(cleanAssistantQuery('tai nghe bluetooth', { subType: 'headphone' }), undefined);
+    assert.equal(cleanAssistantQuery('tai nghe Sony', { subType: 'headphone', brand: 'Sony' }), undefined);
+    assert.equal(cleanAssistantQuery('tai nghe AirPods Pro', { subType: 'headphone' }), 'AirPods Pro');
+    assert.equal(cleanAssistantQuery('chụp ảnh đẹp', {}), undefined);
+
+    // Giữ subType khi tinh chỉnh "trừ Apple"
+    const refined = mergeFilters(
+      { category: 'Phụ kiện', subType: 'headphone', maxPrice: 5_000_000, maxPriceExclusive: true },
+      { excludedBrands: ['Apple'] },
+      [],
+    );
+    assert.deepEqual(refined, {
+      category: 'Phụ kiện',
+      subType: 'headphone',
+      maxPrice: 5_000_000,
+      maxPriceExclusive: true,
+      excludedBrands: ['Apple'],
+    });
+
+    // Đổi từ tai nghe sang chuột phải xóa trần giá và hãng loại trừ cũ
+    const switchedSub = mergeFilters(
+      { category: 'Phụ kiện', subType: 'headphone', maxPrice: 5_000_000, excludedBrands: ['Apple'] },
+      { category: 'Phụ kiện', subType: 'mouse' },
+      [],
+    );
+    assert.deepEqual(switchedSub, { category: 'Phụ kiện', subType: 'mouse' });
   });
 });

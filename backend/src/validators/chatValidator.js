@@ -5,6 +5,7 @@ const OBJECT_ID_REGEX = /^[0-9a-f]{24}$/i;
 
 export const ALLOWED_FILTER_KEYS = [
   'category',
+  'subType',
   'brand',
   'excludedBrands',
   'minPrice',
@@ -19,6 +20,23 @@ export const ALLOWED_FILTER_KEYS = [
 
 const NEED_VALUES = ['performance', 'battery', 'display', 'storage', 'budget'];
 const CATEGORY_VALUES = ['Điện thoại', 'Laptop', 'Phụ kiện'];
+const SUBTYPE_VALUES = [
+  'laptop',
+  'tablet',
+  'monitor',
+  'headphone',
+  'speaker',
+  'mouse',
+  'keyboard',
+  'watch',
+  'charger',
+  'powerbank',
+  'storage',
+  'case',
+  'hub',
+  'stylus',
+  'selfie_camera',
+];
 const SORT_VALUES = ['price_asc', 'price_desc', 'rating'];
 
 // Kiểm tra bất biến khoảng giá hợp lệ cho bộ lọc
@@ -56,6 +74,7 @@ function validatePriceBounds(val, ctx) {
 export const chatFiltersSchema = z
   .object({
     category: z.enum(CATEGORY_VALUES).optional(),
+    subType: z.enum(SUBTYPE_VALUES).optional(),
     brand: z.string().trim().min(1).max(60).optional(),
     excludedBrands: z.array(z.string().trim().min(1).max(60)).max(5).optional(),
     minPrice: z.number().int().min(0).max(500_000_000).optional(),
@@ -108,6 +127,7 @@ export const chatMessageRequestSchema = z
 const extractSetSchema = z
   .object({
     category: z.enum(CATEGORY_VALUES).nullable().optional(),
+    subType: z.enum(SUBTYPE_VALUES).nullable().optional(),
     brand: z.string().trim().min(1).max(60).nullable().optional(),
     excludedBrands: z.array(z.string().trim().min(1).max(60)).max(5).nullable().optional(),
     minPrice: z.number().int().min(0).max(500_000_000).nullable().optional(),
@@ -139,7 +159,7 @@ export const extractIntentOutputSchema = z
       'chitchat',
     ]),
     set: extractSetSchema.optional().default({}),
-    clear: z.array(z.enum(ALLOWED_FILTER_KEYS)).max(11).optional().default([]),
+    clear: z.array(z.enum(ALLOWED_FILTER_KEYS)).max(ALLOWED_FILTER_KEYS.length).optional().default([]),
     resetFilters: z.boolean().optional().default(false),
     positions: z.array(z.number().int().min(1).max(3)).max(3).optional().default([]),
     quantity: z.number().int().min(1).max(20).nullable().optional(),

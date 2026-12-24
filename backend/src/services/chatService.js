@@ -15,10 +15,15 @@ import {
   sanitizeTitle,
 } from './chatConversationService.js';
 import {
+  ACCESSORY_SUBTYPE_KEYS,
+  SUBTYPE_LABELS,
   buildProductCard,
+  cleanAssistantQuery,
   compareProducts,
   extractAllowedSpecs,
   extractRuleFilters,
+  filterByAccessorySubType,
+  filterByKeywordTokens,
   filterByLaptopSubType,
   mergeFilters,
   rankProductsDeterministic,
@@ -237,8 +242,8 @@ function supplementExtractedWithRules(llmResult, ruleResult, rawText = '') {
     delete mergedSet.needs;
   }
 
-  // Các trường số/danh mục trích xuất tất định từ bộ luật luôn ưu tiên đè lên phỏng đoán của LLM
-  const RULE_OVERRIDE_KEYS = new Set(['minPrice', 'maxPrice', 'maxPriceExclusive', 'minRamGb', 'category']);
+  // Các trường số/danh mục/nhóm con trích xuất tất định từ bộ luật luôn ưu tiên đè lên phỏng đoán của LLM
+  const RULE_OVERRIDE_KEYS = new Set(['minPrice', 'maxPrice', 'maxPriceExclusive', 'minRamGb', 'category', 'subType', 'q']);
 
   for (const [key, val] of Object.entries(ruleResult.set || {})) {
     if (RULE_OVERRIDE_KEYS.has(key) || mergedSet[key] === undefined || mergedSet[key] === null) {
@@ -250,12 +255,35 @@ function supplementExtractedWithRules(llmResult, ruleResult, rawText = '') {
     }
   }
 
+  // Làm sạch q đến từ LLM để bỏ từ khóa lặp lại nhóm phụ kiện/hãng (tránh loại nhầm sản phẩm tên tiếng Anh)
+  if (!ruleResult.set?.q && typeof mergedSet.q === 'string') {
+    const cleanedQ = cleanAssistantQuery(mergedSet.q, {
+      subType: mergedSet.subType,
+      brand: mergedSet.brand,
+    });
+    if (cleanedQ) {
+      mergedSet.q = cleanedQ;
+    } else {
+      delete mergedSet.q;
+    }
+  }
+
   // Nếu luật nhận diện biên loại trừ "dưới X" thì ưu tiên giữ đúng maxPriceExclusive
   if (ruleResult.set?.maxPriceExclusive === true && mergedSet.maxPrice === ruleResult.set.maxPrice) {
     mergedSet.maxPriceExclusive = true;
   }
 
-  const mergedClear = Array.from(new Set([...(llmResult?.clear || []), ...(ruleResult.clear || [])]));
+  // Không để LLM tự bơm thêm cận đối nghịch khi luật chỉ bắt 1 đầu giá (ví dụ "tầm 1 triệu" không thành "từ 1tr đến 1tr")
+  if (ruleResult.set?.maxPrice !== undefined && ruleResult.set?.minPrice === undefined) {
+    delete mergedSet.minPrice;
+  } else if (ruleResult.set?.minPrice !== undefined && ruleResult.set?.maxPrice === undefined) {
+    delete mergedSet.maxPrice;
+    delete mergedSet.maxPriceExclusive;
+  }
+
+  const mergedClear = Array.from(new Set([...(llmResult?.clear || []), ...(ruleResult.clear || [])])).filter(
+    (clearedKey) => !(clearedKey === 'subType' && ruleResult.set?.subType),
+  );
   // Xóa khỏi mergedSet mọi khóa đã nằm trong ruleResult.clear (ví dụ "bỏ giới hạn giá")
   for (const clearedKey of ruleResult.clear || []) {
     delete mergedSet[clearedKey];
@@ -269,8 +297,24 @@ function supplementExtractedWithRules(llmResult, ruleResult, rawText = '') {
   // Chỉ reset bộ lọc cũ khi chuyển chủ đề mới và không phải câu lọc tiếp/tinh chỉnh
   const resetFilters = !ruleResult.isRefinement && Boolean(llmResult?.resetFilters || ruleResult.resetFilters);
 
+  // Chống LLM đánh nhầm intent unsupported/chitchat/greet khi bộ luật đã nhận rõ yêu cầu mua sắm sản phẩm
+  const hasRuleShoppingSignal = Boolean(
+    ruleResult.set?.category ||
+      ruleResult.set?.subType ||
+      ruleResult.set?.brand ||
+      ruleResult.set?.minPrice !== undefined ||
+      ruleResult.set?.maxPrice !== undefined,
+  );
+  let resolvedIntent = llmResult?.intent || ruleResult.quickIntent || 'search';
+  if (
+    hasRuleShoppingSignal &&
+    (resolvedIntent === 'unsupported' || resolvedIntent === 'chitchat' || resolvedIntent === 'greet')
+  ) {
+    resolvedIntent = 'search';
+  }
+
   return {
-    intent: llmResult?.intent || ruleResult.quickIntent || 'search',
+    intent: resolvedIntent,
     set: mergedSet,
     clear: mergedClear,
     resetFilters,
@@ -299,6 +343,13 @@ function buildDeterministicReason(product, isTopPick) {
 function describeActiveFilters(filters = {}) {
   const parts = [];
   if (filters.category) parts.push(filters.category);
+  if (filters.subType && SUBTYPE_LABELS[filters.subType]) {
+    const subLabel = SUBTYPE_LABELS[filters.subType];
+    if (subLabel.toLowerCase() !== String(filters.category || '').toLowerCase()) {
+      parts.push(subLabel);
+    }
+  }
+  if (filters.q) parts.push(`từ khóa "${filters.q}"`);
   if (filters.brand) parts.push(`hãng ${filters.brand}`);
   if (Array.isArray(filters.excludedBrands) && filters.excludedBrands.length > 0) {
     parts.push(`trừ ${filters.excludedBrands.join(', ')}`);
@@ -315,9 +366,11 @@ function describeActiveFilters(filters = {}) {
   return parts.join(', ');
 }
 
-// Kiểm tra bộ lọc hiện tại đã có ít nhất một tiêu chí cụ thể (giá, hãng, RAM, nhu cầu, sắp xếp, từ khóa hoặc tồn kho) hay chưa
+// Kiểm tra bộ lọc hiện tại đã có ít nhất một tiêu chí cụ thể (nhóm phụ kiện/tablet/màn hình, giá, hãng, RAM, nhu cầu, từ khóa...)
 function hasSpecificSearchPreference(filters = {}) {
+  const hasSpecificSubType = Boolean(filters.subType && filters.subType !== 'laptop');
   return (
+    hasSpecificSubType ||
     typeof filters.minPrice === 'number' ||
     typeof filters.maxPrice === 'number' ||
     Boolean(filters.brand) ||
@@ -328,6 +381,37 @@ function hasSpecificSearchPreference(filters = {}) {
     Boolean(filters.q) ||
     filters.inStockOnly === true
   );
+}
+
+// Áp dụng các bộ lọc hậu truy vấn theo thứ tự: RAM tối thiểu -> nhóm con (lớp 1) -> từ khóa không dấu (lớp 2)
+function applyPostQueryFilters(rawProducts, { intent, mergedFilters, effectiveSubType, effectiveQ }) {
+  let list = Array.isArray(rawProducts) ? rawProducts : [];
+
+  // Lọc bổ sung RAM tối thiểu dựa trên specs.RAM (không suy ra từ SSD/Bộ nhớ)
+  if (typeof mergedFilters.minRamGb === 'number') {
+    list = list.filter((p) => {
+      const { ramGb } = extractAllowedSpecs(p.specs);
+      return ramGb !== null && ramGb >= mergedFilters.minRamGb;
+    });
+  }
+
+  if (intent === 'compare') {
+    return list;
+  }
+
+  // Lớp 1: lọc nghiêm ngặt theo nhóm con Phụ kiện hoặc Laptop/Tablet/Màn hình
+  if (mergedFilters.category === 'Phụ kiện' && effectiveSubType && ACCESSORY_SUBTYPE_KEYS.has(effectiveSubType)) {
+    list = filterByAccessorySubType(list, effectiveSubType);
+  } else if (mergedFilters.category === 'Laptop') {
+    list = filterByLaptopSubType(list, effectiveSubType || 'laptop');
+  }
+
+  // Lớp 2: lọc theo từ khóa nhiều từ không dấu (hỗ trợ phụ kiện loại mới và tên model cụ thể)
+  if (effectiveQ) {
+    list = filterByKeywordTokens(list, effectiveQ);
+  }
+
+  return list;
 }
 
 // Tạo câu hỏi làm rõ loại thiết bị khi người dùng chưa nêu rõ Điện thoại, Laptop hay Phụ kiện
@@ -796,7 +880,11 @@ async function executeChatInference({
       }
     }
 
-    // Truy vấn danh mục sản phẩm công khai từ MongoDB theo tiêu chí cứng
+    // Truy vấn danh mục sản phẩm công khai từ MongoDB theo tiêu chí cứng (từ khóa q lọc thông minh ở lớp 2)
+    const inStockOnly = mergedFilters.inStockOnly !== undefined ? Boolean(mergedFilters.inStockOnly) : true;
+    const effectiveSubType = mergedFilters.subType || rule.accessorySubType || rule.laptopSubType || null;
+    const effectiveQ = typeof mergedFilters.q === 'string' && mergedFilters.q.trim() ? mergedFilters.q.trim() : undefined;
+
     let products = [];
     if (intent === 'compare' && lastShownIds.length >= 2) {
       const targetIds = resolveTargetIdsByPositions(extracted.positions, lastShownIds, null);
@@ -805,8 +893,6 @@ async function executeChatInference({
       const byId = new Map(loaded.map((p) => [String(p._id), p]));
       products = idsToLoad.map((id) => byId.get(id)).filter(Boolean);
     } else {
-      // Tìm kiếm và đề xuất chung mặc định chỉ lấy sản phẩm còn hàng
-      const inStockOnly = mergedFilters.inStockOnly !== undefined ? Boolean(mergedFilters.inStockOnly) : true;
       products = await findPublicForAssistant({
         category: mergedFilters.category,
         brand: mergedFilters.brand,
@@ -815,28 +901,90 @@ async function executeChatInference({
         maxPrice: mergedFilters.maxPrice,
         maxPriceExclusive: mergedFilters.maxPriceExclusive === true,
         inStockOnly,
-        q: mergedFilters.q,
       });
     }
 
-    // Lọc bổ sung RAM tối thiểu dựa trên specs.RAM (không suy ra từ SSD/Bộ nhớ)
-    if (typeof mergedFilters.minRamGb === 'number') {
-      products = products.filter((p) => {
-        const { ramGb } = extractAllowedSpecs(p.specs);
-        return ramGb !== null && ramGb >= mergedFilters.minRamGb;
-      });
-    }
+    products = applyPostQueryFilters(products, {
+      intent,
+      mergedFilters,
+      effectiveSubType,
+      effectiveQ,
+    });
 
-    // Lọc tách nhóm con Laptop / Tablet / Màn hình để không lọt iPad/Màn hình khi hỏi laptop
-    if (intent !== 'compare' && mergedFilters.category === 'Laptop') {
-      const effectiveSubType = rule.laptopSubType || 'laptop';
-      products = filterByLaptopSubType(products, effectiveSubType);
+    // Dự phòng liên danh mục cho lớp 2 chỉ khi chưa thuộc Phụ kiện (tránh nhảy sang Laptop khi tìm phụ kiện mới)
+    const allowCrossCategoryFallback =
+      intent !== 'compare' &&
+      Boolean(effectiveQ) &&
+      Boolean(mergedFilters.category) &&
+      mergedFilters.category !== 'Phụ kiện' &&
+      !effectiveSubType;
+
+    if (products.length === 0 && allowCrossCategoryFallback) {
+      const crossCategoryCandidates = await findPublicForAssistant({
+        brand: mergedFilters.brand,
+        excludedBrands: mergedFilters.excludedBrands,
+        minPrice: mergedFilters.minPrice,
+        maxPrice: mergedFilters.maxPrice,
+        maxPriceExclusive: mergedFilters.maxPriceExclusive === true,
+        inStockOnly,
+      });
+      products = applyPostQueryFilters(crossCategoryCandidates, {
+        intent,
+        mergedFilters: { ...mergedFilters, category: undefined },
+        effectiveSubType: null,
+        effectiveQ,
+      });
     }
 
     if (products.length === 0) {
       const filterDesc = describeActiveFilters(mergedFilters);
+      let priceHint = '';
+
+      // Khi không khớp do ràng buộc giá, tìm mức giá gần nhất cùng nhóm để gợi ý trung thực thay vì trả sản phẩm sai loại
+      const hasPriceBound = typeof mergedFilters.minPrice === 'number' || typeof mergedFilters.maxPrice === 'number';
+      if (intent !== 'compare' && hasPriceBound && (mergedFilters.category || effectiveSubType || effectiveQ)) {
+        let relaxedRaw = await findPublicForAssistant({
+          category: mergedFilters.category,
+          brand: mergedFilters.brand,
+          excludedBrands: mergedFilters.excludedBrands,
+          inStockOnly,
+        });
+        let relaxedMatches = applyPostQueryFilters(relaxedRaw, {
+          intent,
+          mergedFilters,
+          effectiveSubType,
+          effectiveQ,
+        });
+        if (relaxedMatches.length === 0 && allowCrossCategoryFallback) {
+          relaxedRaw = await findPublicForAssistant({
+            brand: mergedFilters.brand,
+            excludedBrands: mergedFilters.excludedBrands,
+            inStockOnly,
+          });
+          relaxedMatches = applyPostQueryFilters(relaxedRaw, {
+            intent,
+            mergedFilters: { ...mergedFilters, category: undefined },
+            effectiveSubType: null,
+            effectiveQ,
+          });
+        }
+        if (relaxedMatches.length > 0) {
+          const sortedByPrice = [...relaxedMatches].sort((a, b) => Number(a.price || 0) - Number(b.price || 0));
+          const targetLabel =
+            (effectiveSubType && SUBTYPE_LABELS[effectiveSubType]) ||
+            (effectiveQ ? `"${effectiveQ}"` : mergedFilters.category || 'sản phẩm');
+          if (typeof mergedFilters.maxPrice === 'number') {
+            const cheapest = sortedByPrice[0];
+            priceHint = ` Mẫu ${targetLabel} có giá thấp nhất hiện tại là ${cheapest.name} (${Number(cheapest.price).toLocaleString('vi-VN')} ₫).`;
+          } else {
+            const highest = sortedByPrice[sortedByPrice.length - 1];
+            priceHint = ` Mẫu ${targetLabel} có giá cao nhất hiện tại là ${highest.name} (${Number(highest.price).toLocaleString('vi-VN')} ₫).`;
+          }
+        }
+      }
+
       const emptyReply = filterDesc
-        ? `Hiện không tìm thấy sản phẩm nào khớp với tiêu chí (${filterDesc}). Bạn thử nới lỏng tầm giá, đổi hãng hoặc nhắn "reset" để tìm lại nhé.`
+        ? `Hiện không tìm thấy sản phẩm nào khớp với tiêu chí (${filterDesc}).${priceHint} Bạn thử nới lỏng tầm giá, đổi hãng hoặc nhắn "reset" để tìm lại nhé.`
         : 'Hiện không tìm thấy sản phẩm nào khớp hoàn toàn với tiêu chí của bạn. Bạn thử nới lỏng tầm giá hoặc đổi hãng xem nhé.';
       // Không lưu dính bộ lọc không ra kết quả vào ngữ cảnh để tránh làm kẹt các lượt hỏi tiếp theo
       const safeNextFilters = lastShownIds.length > 0 ? prevFilters : {};

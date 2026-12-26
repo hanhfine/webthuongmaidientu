@@ -16,6 +16,8 @@ import {
   Copy,
   Check,
   ArrowRight,
+  Star,
+  X,
 } from 'lucide-react';
 import {
   formatVND,
@@ -39,6 +41,14 @@ const TIMELINE_STEPS = [
   { key: 'shipping', title: 'Đang giao', desc: 'Đơn vị vận chuyển' },
   { key: 'delivered', title: 'Hoàn tất', desc: 'Đã giao thành công' },
 ];
+
+const RATING_LABELS = {
+  1: 'Rất tệ',
+  2: 'Không hài lòng',
+  3: 'Bình thường',
+  4: 'Hài lòng',
+  5: 'Tuyệt vời',
+};
 
 // Khung xương tải chi tiết đơn hàng khớp bố cục 1 cột hóa đơn
 function OrderDetailSkeleton() {
@@ -76,6 +86,15 @@ export default function OrderDetailPage({ params }) {
   const [copiedCode, setCopiedCode] = useState(false);
   const [nowMs, setNowMs] = useState(null);
   const copyTimerRef = useRef(null);
+
+  // Trạng thái hộp thoại đánh giá từng sản phẩm khi đơn hàng đã giao thành công
+  const [reviewItem, setReviewItem] = useState(null);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewHover, setReviewHover] = useState(0);
+  const [reviewComment, setReviewComment] = useState('');
+  const [reviewSubmitting, setReviewSubmitting] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const [reviewedProductIds, setReviewedProductIds] = useState({});
 
   // Tải thông tin chi tiết đơn hàng theo quyền người dùng
   useEffect(() => {
@@ -174,6 +193,49 @@ export default function OrderDetailPage({ params }) {
     }
   };
 
+  // Mở hộp thoại đánh giá cho sản phẩm đã nhận hàng
+  const handleOpenReviewModal = (item) => {
+    if (!item?.productId) return;
+    setReviewItem({
+      productId: String(item.productId),
+      name: item.name || 'Sản phẩm',
+    });
+    setReviewRating(5);
+    setReviewHover(0);
+    setReviewComment('');
+    setReviewError('');
+  };
+
+  // Đóng hộp thoại đánh giá khi không đang gửi yêu cầu
+  const handleCloseReviewModal = () => {
+    if (reviewSubmitting) return;
+    setReviewItem(null);
+    setReviewError('');
+  };
+
+  // Gửi đánh giá sản phẩm lên API hiện có POST /api/products/:id/reviews
+  const handleSubmitReview = async (e) => {
+    e.preventDefault();
+    if (!reviewItem?.productId || reviewSubmitting) return;
+
+    setReviewError('');
+    try {
+      setReviewSubmitting(true);
+      await api.post(`/api/products/${reviewItem.productId}/reviews`, {
+        rating: reviewRating,
+        comment: reviewComment.trim(),
+      });
+      setReviewedProductIds((prev) => ({ ...prev, [reviewItem.productId]: true }));
+      toast.success('Cảm ơn bạn đã gửi đánh giá sản phẩm!');
+      setReviewItem(null);
+      setReviewComment('');
+    } catch (err) {
+      setReviewError(err.message || 'Không thể gửi đánh giá lúc này. Vui lòng thử lại.');
+    } finally {
+      setReviewSubmitting(false);
+    }
+  };
+
   if (authLoading || loading) {
     return <OrderDetailSkeleton />;
   }
@@ -211,6 +273,7 @@ export default function OrderDetailPage({ params }) {
   const canCancel =
     ['pending', 'confirmed'].includes(order.status) &&
     !['paid', 'need_refund', 'refunded'].includes(order.paymentStatus);
+  const canReview = !isAdmin && order.status === 'delivered';
 
   const shortOrderId = `#${String(order._id).slice(-8).toUpperCase()}`;
   const expectedAmount =
@@ -505,9 +568,22 @@ export default function OrderDetailPage({ params }) {
                 </div>
               </div>
 
-              <span className="text-sm font-bold text-neutral-900 dark:text-white shrink-0 tabular-nums whitespace-nowrap">
-                {formatVND(item.price * item.quantity)}
-              </span>
+              <div className="flex items-center gap-3 shrink-0">
+                <span className="text-sm font-bold text-neutral-900 dark:text-white tabular-nums whitespace-nowrap">
+                  {formatVND(item.price * item.quantity)}
+                </span>
+                {/* Nút đánh giá trực tiếp từng sản phẩm khi đơn hàng đã giao thành công */}
+                {canReview && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenReviewModal(item)}
+                    className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition-colors inline-flex items-center gap-1 whitespace-nowrap cursor-pointer"
+                  >
+                    <Star className="w-3.5 h-3.5 fill-current" />
+                    {reviewedProductIds[String(item.productId)] ? 'Đánh giá lại' : 'Đánh giá'}
+                  </button>
+                )}
+              </div>
             </div>
           ))}
         </div>
@@ -601,6 +677,105 @@ export default function OrderDetailPage({ params }) {
                 {cancelling ? 'Đang hủy...' : 'Đồng ý hủy'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {/* Hộp thoại đánh giá sản phẩm ngay trên trang chi tiết đơn hàng */}
+      {reviewItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="bg-white dark:bg-neutral-900 rounded-2xl p-6 max-w-md w-full border border-neutral-200 dark:border-neutral-800 shadow-2xl space-y-5">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-neutral-900 dark:text-white">
+                  Đánh giá sản phẩm
+                </h3>
+                <p className="text-xs text-neutral-500 mt-0.5 truncate">
+                  {reviewItem.name}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={reviewSubmitting}
+                onClick={handleCloseReviewModal}
+                aria-label="Đóng hộp thoại đánh giá"
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitReview} className="space-y-4">
+              {/* Chọn số sao đánh giá từ 1 đến 5 */}
+              <div className="space-y-2">
+                <span className="text-xs font-semibold text-neutral-700 dark:text-neutral-300 block">
+                  Chất lượng sản phẩm
+                </span>
+                <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1">
+                    {[1, 2, 3, 4, 5].map((star) => {
+                      const active = star <= (reviewHover || reviewRating);
+                      return (
+                        <button
+                          key={star}
+                          type="button"
+                          onMouseEnter={() => setReviewHover(star)}
+                          onMouseLeave={() => setReviewHover(0)}
+                          onClick={() => setReviewRating(star)}
+                          aria-label={`Chọn ${star} sao`}
+                          className="p-1 cursor-pointer transition-transform hover:scale-110"
+                        >
+                          <Star
+                            className={`w-7 h-7 ${
+                              active ? 'text-amber-400 fill-amber-400' : 'text-neutral-300 dark:text-neutral-600'
+                            }`}
+                          />
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <span className="text-xs font-semibold text-amber-600 dark:text-amber-400">
+                    {RATING_LABELS[reviewHover || reviewRating]}
+                  </span>
+                </div>
+              </div>
+
+              {/* Ô nhập nhận xét tùy chọn tối đa 1000 ký tự */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-semibold text-neutral-700 dark:text-neutral-300 block">
+                  Nhận xét của bạn (không bắt buộc)
+                </label>
+                <textarea
+                  rows={3}
+                  maxLength={1000}
+                  value={reviewComment}
+                  onChange={(e) => setReviewComment(e.target.value)}
+                  placeholder="Chia sẻ cảm nhận về chất lượng sản phẩm, đóng gói, giao hàng..."
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-neutral-800/60 text-xs text-neutral-900 dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-brand-blue resize-none"
+                />
+              </div>
+
+              {reviewError && (
+                <p className="text-xs text-rose-600 dark:text-rose-400 font-medium">{reviewError}</p>
+              )}
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <button
+                  type="button"
+                  disabled={reviewSubmitting}
+                  onClick={handleCloseReviewModal}
+                  className="py-2.5 px-4 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="submit"
+                  disabled={reviewSubmitting}
+                  className="py-2.5 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  {reviewSubmitting ? 'Đang gửi...' : 'Gửi đánh giá'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

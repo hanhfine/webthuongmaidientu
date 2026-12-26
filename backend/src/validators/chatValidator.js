@@ -85,6 +85,7 @@ export const chatFiltersSchema = z
     needs: z.array(z.enum(NEED_VALUES)).max(5).optional(),
     sortBy: z.enum(SORT_VALUES).optional(),
     q: z.string().trim().min(1).max(100).optional(),
+    awaitingChoiceNeed: z.boolean().optional(),
   })
   .strict()
   .superRefine(validatePriceBounds);
@@ -183,9 +184,9 @@ export const rankAndExplainOutputSchema = z
   .object({
     topPickId: z.string().regex(OBJECT_ID_REGEX, 'topPickId không hợp lệ'),
     orderedIds: z.array(z.string().regex(OBJECT_ID_REGEX, 'orderedIds không hợp lệ')).min(1).max(3),
-    summary: z.string().trim().min(1).max(400),
-    reasons: z.record(z.string(), z.string().trim().min(1).max(220)),
-    comparisonNote: z.string().trim().max(300).nullable().optional(),
+    summary: z.string().trim().min(1).max(600),
+    reasons: z.record(z.string(), z.string().trim().min(1).max(260)),
+    comparisonNote: z.string().trim().max(400).nullable().optional(),
   })
   .strict();
 

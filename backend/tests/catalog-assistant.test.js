@@ -8,10 +8,12 @@ import {
   detectAccessorySubType,
   detectLaptopSubType,
   extractAllowedSpecs,
+  extractCompareTargets,
   extractRuleFilters,
   filterByAccessorySubType,
   filterByKeywordTokens,
   filterByLaptopSubType,
+  findBestProductMatchForQuery,
   mergeFilters,
   rankProductsDeterministic,
   sanitizeDescription,
@@ -461,5 +463,93 @@ describe('catalogAssistant - lọc phụ kiện 2 lớp, sửa lỗi gõ giá v�
       [],
     );
     assert.deepEqual(switchedSub, { category: 'Phụ kiện', subType: 'mouse' });
+  });
+
+  it('tách đúng tên sản phẩm trong câu so sánh trực tiếp và chặn khớp nhầm đời máy', () => {
+    // Tách tên từ nhiều mẫu câu so sánh tự nhiên
+    const rVs = extractRuleFilters('so sánh iphone 16 pro vs poco đi');
+    assert.equal(rVs.quickIntent, 'compare');
+    assert.deepEqual(rVs.compareTargets, ['iphone 16 pro', 'poco']);
+
+    const rAnd = extractRuleFilters('So sánh iPhone 15 Pro Max và Samsung S24 Ultra giúp mình');
+    assert.equal(rAnd.quickIntent, 'compare');
+    assert.deepEqual(rAnd.compareTargets, ['iPhone 15 Pro Max', 'Samsung S24 Ultra']);
+
+    const rChoice = extractRuleFilters('nên mua MacBook Air M3 hay ThinkPad X1 Carbon?');
+    assert.equal(rChoice.quickIntent, 'compare');
+    assert.deepEqual(rChoice.compareTargets, ['MacBook Air M3', 'ThinkPad X1 Carbon']);
+
+    // Không tách nhầm câu so sánh theo vị trí hoặc câu tìm nhiều phụ kiện
+    const rPos = extractRuleFilters('so sánh 2 con đầu');
+    assert.equal(rPos.quickIntent, 'compare');
+    assert.deepEqual(rPos.compareTargets, []);
+
+    const rSearch = extractRuleFilters('tìm chuột và bàn phím dưới 2 triệu');
+    assert.equal(rSearch.quickIntent, null);
+    assert.deepEqual(rSearch.compareTargets, []);
+
+    // Chống khớp nhầm số đời máy (iPhone 16 Pro không được khớp sang iPhone 15 Pro Max, chỉ gợi ý gần nhất)
+    const samplePhones = [
+      { _id: 'p1', name: 'iPhone 15 Pro Max 512GB Titan Xanh', brand: 'Apple', stock: 10, isActive: true },
+      { _id: 'p2', name: 'Xiaomi POCO F6 Pro 5G', brand: 'Xiaomi', stock: 8, isActive: true },
+      { _id: 'p3', name: 'Samsung Galaxy S24 Ultra 5G', brand: 'Samsung', stock: 5, isActive: true },
+    ];
+
+    const missingIphone16 = findBestProductMatchForQuery(samplePhones, 'iphone 16 pro');
+    assert.equal(missingIphone16.match, null);
+    assert.equal(missingIphone16.closest?._id, 'p1');
+
+    const matchedPoco = findBestProductMatchForQuery(samplePhones, 'poco');
+    assert.equal(matchedPoco.match?._id, 'p2');
+
+    const matchedIphone15 = findBestProductMatchForQuery(samplePhones, 'iphone 15 pro max');
+    assert.equal(matchedIphone15.match?._id, 'p1');
+
+    assert.deepEqual(extractCompareTargets('so sánh con đầu và con thứ hai', [1, 2]), []);
+  });
+
+  it('nhận diện câu hỏi nhờ chọn mẫu, chặn từ khóa rác và xử lý cờ awaitingChoiceNeed', () => {
+    // Câu hỏi chung chưa nêu nhu cầu -> isChoiceAdvice=true, hasChoiceCriteria=false và không sinh q rác
+    const rAsk = extractRuleFilters('theo bạn tôi nên chọn cái nào');
+    assert.equal(rAsk.isChoiceAdvice, true);
+    assert.equal(rAsk.hasChoiceCriteria, false);
+    assert.equal(rAsk.set.q, undefined);
+
+    const rBetter = extractRuleFilters('cái nào tốt hơn');
+    assert.equal(rBetter.isChoiceAdvice, true);
+    assert.equal(rBetter.hasChoiceCriteria, false);
+    assert.equal(rBetter.set.q, undefined);
+
+    // Câu hỏi đã kèm nhu cầu rõ ràng -> hasChoiceCriteria=true
+    const rWithNeed = extractRuleFilters('theo bạn nên chọn cái nào để chơi game và tiết kiệm');
+    assert.equal(rWithNeed.isChoiceAdvice, true);
+    assert.equal(rWithNeed.hasChoiceCriteria, true);
+    assert.ok(rWithNeed.set.needs.includes('performance'));
+    assert.ok(rWithNeed.set.needs.includes('budget'));
+
+    // Câu tìm kiếm mới có nêu danh mục -> không bị nhầm sang luồng chọn mẫu cũ
+    const rNewSearch = extractRuleFilters('nên mua điện thoại nào dưới 15 triệu');
+    assert.equal(rNewSearch.isChoiceAdvice, false);
+    assert.equal(rNewSearch.set.category, 'Điện thoại');
+    assert.equal(rNewSearch.set.maxPrice, 15_000_000);
+
+    // Validator chấp nhận awaitingChoiceNeed boolean và mergeFilters tự xóa cờ khi chuyển sang tìm kiếm thường
+    const okFlag = chatMessageRequestSchema.safeParse({
+      requestId: '550e8400-e29b-41d4-a716-446655440000',
+      text: 'chơi game và tiết kiệm',
+      guestContext: { filters: { awaitingChoiceNeed: true } },
+    });
+    assert.equal(okFlag.success, true);
+
+    const badFlag = chatMessageRequestSchema.safeParse({
+      requestId: '550e8400-e29b-41d4-a716-446655440000',
+      text: 'chơi game',
+      guestContext: { filters: { awaitingChoiceNeed: 'yes' } },
+    });
+    assert.equal(badFlag.success, false);
+
+    const mergedAfterFlag = mergeFilters({ awaitingChoiceNeed: true, category: 'Điện thoại' }, { brand: 'Apple' }, []);
+    assert.equal(mergedAfterFlag.awaitingChoiceNeed, undefined);
+    assert.equal(mergedAfterFlag.brand, 'Apple');
   });
 });

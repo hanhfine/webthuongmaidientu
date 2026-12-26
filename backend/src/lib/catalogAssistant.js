@@ -868,7 +868,14 @@ export function extractRuleFilters(text) {
         quantity = parsedQty;
       }
     }
-  } else if (/(?:so sánh|so sanh|so hai|so 2|so ba|so 3|đối chiếu|doi chieu)/.test(lower)) {
+  } else if (
+    /(?:so sánh|so sanh|so hai|so 2|so ba|so 3|đối chiếu|doi chieu|\bvs\.?\b|\bversus\b|khác gì|khac gi|khác nhau|khac nhau)/.test(
+      lower,
+    ) ||
+    /(?:nên mua|nen mua|nên chọn|nen chon|chọn|chon|lấy|lay)\s+[^?.,;!]{2,45}\s+(?:hay|hoặc|hoac)\s+[^?.,;!]{2,45}/.test(
+      lower,
+    )
+  ) {
     quickIntent = 'compare';
   }
 
@@ -1044,6 +1051,18 @@ export function extractRuleFilters(text) {
     }
   }
 
+  // Nhận diện câu hỏi nhờ tư vấn chốt lựa chọn trên các mẫu vừa xem/so sánh
+  const CHOICE_ADVICE_REGEX =
+    /(?:(?:nên|nen)\s+(?:chọn|chon|mua|lấy|lay|chốt|chot)|(?:khuyên|khuyen)\s+(?:mình|minh|tôi|toi|em)?\s*(?:chọn|chon|mua|lấy|lay)|(?:không\s+biết|khong\s+biet|chưa\s+biết|chua\s+biet)\s+(?:chọn|chon|mua|lấy|lay)|(?:phân\s+vân|phan\s+van)|(?:giúp|giup)\s+(?:mình|minh|tôi|toi|em)\s+(?:chọn|chon|chốt|chot)|(?:chốt\s+giúp|chot\s+giup)|(?:theo\s+(?:bạn|ban|shop|ad)[\s,]+(?:tôi|toi|mình|minh|em)?\s*(?:nên\s+|nen\s+)?(?:chọn|chon|mua|lấy|lay))|(?:^|[\s,;.!?])(?:chọn|chon|chốt|chot)\s+(?:cái|cai|con|mẫu|mau|máy|may|chiếc|chiec|em)\s+(?:nào|nao)|(?:^|[\s,;.!?])(?:cái|cai|con|mẫu|mau|máy|may|chiếc|chiec|em)\s+(?:nào|nao)\s+(?:tốt|tot|ngon|ổn|on|đáng\s+mua|dang\s+mua|phù\s+hợp|phu\s+hop|hợp|hop|hợp\s+lý|hop\s+ly|chuẩn|chuan|ok|oke)(?:\s+(?:hơn|hon|nhất|nhat))?)/i;
+
+  const compareTargets = quickIntent === 'compare' ? extractCompareTargets(raw, positions) : [];
+  const hasExplicitNewTarget = Boolean(set.category || set.subType || set.brand);
+  const isChoiceAdvice =
+    quickIntent === null &&
+    !hasExplicitNewTarget &&
+    compareTargets.length === 0 &&
+    CHOICE_ADVICE_REGEX.test(lower);
+
   // Nhận diện câu hỏi tìm kiếm mới độc lập (không phải câu lọc tiếp trên kết quả cũ)
   const isRefinementQuery =
     clear.length > 0 ||
@@ -1055,6 +1074,7 @@ export function extractRuleFilters(text) {
   // Lớp 2: trích xuất từ khóa tự do cho phụ kiện loại mới (ngoài 12 nhóm) khi không phải lệnh lọc tiếp hay liệt kê chung
   const shouldExtractFallbackKeyword =
     quickIntent === null &&
+    !isChoiceAdvice &&
     !isRefinementQuery &&
     !isBroadListingQuery &&
     !set.subType &&
@@ -1072,9 +1092,22 @@ export function extractRuleFilters(text) {
   // Nhận diện người dùng đã nêu mục đích sử dụng cụ thể (kể cả ngoài 5 nhóm NEED_MAP như chụp ảnh, văn phòng)
   const hasUseCaseMention =
     needs.length > 0 ||
-    /(?:chụp ảnh|chup anh|camera|quay phim|văn phòng|van phong|học tập|hoc tap|làm việc|lam viec|mỏng nhẹ|mong nhe|nhỏ gọn|nho gon|thiết kế đẹp|thiet ke dep|bền|ben|sang trọng|sang trong)/.test(
+    /(?:chụp ảnh|chup anh|chụp hình|chup hinh|camera|quay phim|quay video|văn phòng|van phong|học tập|hoc tap|làm việc|lam viec|mỏng nhẹ|mong nhe|nhỏ gọn|nho gon|thiết kế đẹp|thiet ke dep|bền|ben|sang trọng|sang trong)/.test(
       lower,
     );
+
+  // Nhận diện người dùng đã cung cấp tiêu chí/nhu cầu rõ ràng để chốt mẫu (giá, RAM, nhu cầu, kích thước, hệ sinh thái...)
+  const hasExtraChoiceCriteria =
+    /(?:dễ cầm|de cam|lâu dài|lau dai|hệ sinh thái|he sinh thai|cao cấp|cao cap|xem phim|lướt web|luot web|mạng xã hội|mang xa hoi|tiktok|youtube|đa nhiệm|da nhiem|sạc nhanh|sac nhanh|bộ nhớ|bo nho|dung lượng|dung luong|ngân sách|ngan sach|hạn chế|han che|rẻ hơn|re hon|đắt hơn|dat hon|giá cả|gia ca|giá tốt|gia tot|giá hợp lý|gia hop ly|giá ổn|gia on|cân bằng|can bang|hiệu năng|hieu nang|mạnh nhất|manh nhat|không ngại giá|khong ngai gia)/i.test(
+      lower,
+    );
+  const hasChoiceCriteria =
+    hasUseCaseMention ||
+    hasExtraChoiceCriteria ||
+    set.minPrice !== undefined ||
+    set.maxPrice !== undefined ||
+    set.minRamGb !== undefined ||
+    set.sortBy !== undefined;
 
   // Nhận diện câu hỏi có nhắc tên dòng sản phẩm hoặc phụ kiện cụ thể (không cần hỏi lại loại thiết bị)
   const hasExplicitProductHint =
@@ -1101,11 +1134,14 @@ export function extractRuleFilters(text) {
     isRefinement: isRefinementQuery,
     isBroadListing: isBroadListingQuery,
     hasUseCaseMention,
+    hasChoiceCriteria,
+    isChoiceAdvice,
     hasExplicitProductHint,
     laptopSubType,
     accessorySubType,
     positions,
     quantity,
+    compareTargets,
   };
 }
 
@@ -1123,6 +1159,9 @@ export function mergeFilters(prev = {}, set = {}, clear = [], { resetPrevious = 
   const shouldReset =
     resetPrevious || isCategorySwitched || isSubTypeSwitched || isSwitchedFromKeywordToSubType || isSwitchedToNewKeyword;
   const next = shouldReset ? {} : { ...prevObj };
+
+  // Luôn dọn cờ chờ hỏi nhu cầu chốt mẫu khi chuyển sang luồng tìm kiếm/lọc thông thường
+  delete next.awaitingChoiceNeed;
 
   if (Array.isArray(clear)) {
     for (const key of clear) {
@@ -1340,4 +1379,162 @@ export function compareProducts(products) {
   }
 
   return { columns, rows };
+}
+
+// Từ dừng cần loại ở đầu/cuối mỗi vế tên sản phẩm khi tách câu so sánh trực tiếp
+const COMPARE_SIDE_LEADING_REGEX =
+  /^(?:hãy|hay|giúp|giup|mình|minh|tôi|toi|cho|xem|giữa|giua|giữa\s+con|con|mẫu|mau|chiếc|chiec|máy|may|sản phẩm|san pham|điện thoại|dien thoai|laptop|tai nghe|cái|cai|em|anh|chị|chi|shop|ơi|oi|bạn|ban)\s+/i;
+const COMPARE_SIDE_TRAILING_REGEX =
+  /\s+(?:đi|di|nhé|nhe|nha|nhỉ|nhi|ạ|a|với|voi|giúp|giup|mình|minh|tôi|toi|xem|nào|nao|hơn|hon|tốt hơn|tot hon|ổn hơn|on hon|đáng mua hơn|dang mua hon|ngon hơn|ngon hon|khác gì|khac gi|khác nhau|khac nhau|không|khong|ko|k|nhé bạn|nhe ban)$/i;
+const COMPARE_POSITION_ONLY_SIDE_REGEX =
+  /^(?:(?:con|mẫu|mau|máy|may|chiếc|chiec|sản phẩm|san pham)\s*)?(?:đầu|dau|đầu tiên|dau tien|thứ\s*(?:nhất|nhat|hai|ba|1|2|3)|thu\s*(?:nhat|hai|ba|1|2|3)|cuối|cuoi|số\s*[123]|so\s*[123]|[123]|hai\s*(?:con|mẫu|máy)|2\s*(?:con|mẫu|máy)|ba\s*(?:con|mẫu|máy)|3\s*(?:con|mẫu|máy)|nhau|chúng|chung)$/i;
+
+// Làm sạch tiền tố/hậu tố lịch sự của một vế tên sản phẩm trong câu so sánh
+function cleanCompareSide(rawSide) {
+  let text = String(rawSide || '')
+    .replace(/[?!.,;:()[\]{}"'“”]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Lặp cắt các từ đệm ở đầu và cuối để giữ lại phần tên sản phẩm cốt lõi
+  for (let i = 0; i < 4; i += 1) {
+    const next = text
+      .replace(COMPARE_SIDE_LEADING_REGEX, '')
+      .replace(COMPARE_SIDE_TRAILING_REGEX, '')
+      .trim();
+    if (next === text) break;
+    text = next;
+  }
+
+  return text;
+}
+
+// Tách danh sách 2–3 tên sản phẩm mục tiêu từ câu so sánh trực tiếp (ví dụ "so sánh iPhone 15 Pro vs POCO")
+export function extractCompareTargets(text, existingPositions = []) {
+  const raw = typeof text === 'string' ? text.trim() : '';
+  if (!raw) return [];
+
+  let body = raw
+    .replace(/[?!.,;:()[\]{}"'“”]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  // Gỡ cụm mở đầu kích hoạt so sánh và cụm hỏi kết thúc
+  body = body
+    .replace(
+      /^(?:(?:bạn|ban|shop|trợ lý|tro ly|ad|em|mình|minh|tôi|toi)\s+)?(?:hãy|hay|giúp|giup|cho|muốn|muon|cần|can)?\s*(?:mình|minh|tôi|toi|em)?\s*(?:so sánh|so sanh|đối chiếu|doi chieu|nên mua|nen mua|nên chọn|nen chon|chọn|chon|lấy|lay)\s+(?:giúp|giup|cho)?\s*(?:mình|minh|tôi|toi)?\s*(?:giữa|giua)?\s*/i,
+      '',
+    )
+    .replace(
+      /\s+(?:khác gì nhau|khac gi nhau|khác nhau chỗ nào|khac nhau cho nao|khác gì|khac gi|khác nhau|khac nhau|cái nào tốt hơn|cai nao tot hon|con nào ngon hơn|con nao ngon hon|con nào tốt hơn|con nao tot hon|mẫu nào tốt hơn|mau nao tot hon|cái nào hơn|cai nao hon|nên mua con nào|nen mua con nao|nào hơn|nao hon|tốt hơn|tot hon|ổn hơn|on hon|ngon hơn|ngon hon|đi|di|nhé|nhe|nha|nhỉ|nhi|ạ|a|không|khong)\s*$/i,
+      '',
+    )
+    .trim();
+
+  const rawParts = body
+    .split(/\s+(?:vs\.?|versus|với|voi|và|va|hay|hoặc|hoac)\s+|\s*\/\s*/i)
+    .map(cleanCompareSide)
+    .filter(Boolean);
+
+  // Loại bỏ các vế chỉ nêu vị trí ("con đầu", "mẫu 2") để giữ nguyên luồng so sánh theo vị trí cũ
+  const validTargets = [];
+  for (const part of rawParts) {
+    const norm = normalizeVietnameseText(part);
+    if (norm.length < 2) continue;
+    if (COMPARE_POSITION_ONLY_SIDE_REGEX.test(part.toLowerCase())) continue;
+    if (!validTargets.some((existing) => normalizeVietnameseText(existing) === norm)) {
+      validTargets.push(part);
+    }
+  }
+
+  if (validTargets.length < 2) {
+    return [];
+  }
+
+  // Nếu câu có từ 2 vị trí rõ ràng và không chứa chữ cái nào của tên hãng/mẫu thì nhường luồng vị trí
+  if (Array.isArray(existingPositions) && existingPositions.length >= 2 && validTargets.every((t) => /^\d+$/.test(t))) {
+    return [];
+  }
+
+  return validTargets.slice(0, 3);
+}
+
+// Tìm sản phẩm khớp chính xác nhất với tên người dùng gõ (chặn khớp nhầm số đời máy như iPhone 16 vs iPhone 15)
+export function findBestProductMatchForQuery(products, rawQuery) {
+  const list = Array.isArray(products) ? products : [];
+  const queryNorm = normalizeVietnameseText(rawQuery);
+  if (!queryNorm || list.length === 0) {
+    return { match: null, closest: null };
+  }
+
+  const queryTokens = queryNorm
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 1 && !TOKEN_FILTER_GLUE_WORDS.has(tok));
+  if (queryTokens.length === 0) {
+    return { match: null, closest: null };
+  }
+
+  // Các token chứa chữ số (như 16, 15, f6, s24, m3) dùng để chống ghép nhầm đời máy khác nhau
+  const numericTokens = queryTokens.filter((tok) => /\d/.test(tok));
+  const alphaTokens = queryTokens.filter((tok) => !/\d/.test(tok) && tok.length >= 2);
+
+  let bestExact = null;
+  let bestClosest = null;
+
+  for (const product of list) {
+    const nameNorm = normalizeVietnameseText(product?.name || '');
+    const brandNorm = normalizeVietnameseText(product?.brand || '');
+    const combinedNorm = `${nameNorm} ${brandNorm}`.trim();
+    const nameTokenSet = new Set(nameNorm.split(/\s+/).filter(Boolean));
+    const combinedTokenSet = new Set(combinedNorm.split(/\s+/).filter(Boolean));
+
+    let matchedAllCount = 0;
+    let matchedNameCount = 0;
+    for (const tok of queryTokens) {
+      const inName = nameTokenSet.has(tok) || (tok.length >= 3 && nameNorm.includes(tok));
+      const inCombined = inName || combinedTokenSet.has(tok) || (tok.length >= 3 && combinedNorm.includes(tok));
+      if (inName) matchedNameCount += 1;
+      if (inCombined) matchedAllCount += 1;
+    }
+
+    if (matchedAllCount === 0) continue;
+
+    // Kiểm tra khớp đầy đủ toàn bộ token chứa số đời máy trong tên sản phẩm
+    const numericMatchedAll = numericTokens.every(
+      (numTok) => nameTokenSet.has(numTok) || nameNorm.includes(numTok),
+    );
+    const coverageRatio = matchedAllCount / queryTokens.length;
+    const isStrongMatch =
+      numericMatchedAll &&
+      matchedNameCount >= 1 &&
+      (queryTokens.length <= 2 ? matchedAllCount === queryTokens.length : coverageRatio >= 0.75);
+
+    const exactPhraseBonus = nameNorm.includes(queryNorm) ? 20 : 0;
+    const stockBonus = product?.isActive === true && Number(product?.stock) > 0 ? 5 : 0;
+    const tightnessScore = matchedNameCount / Math.max(1, nameTokenSet.size);
+    const totalScore =
+      matchedNameCount * 12 + matchedAllCount * 5 + exactPhraseBonus + stockBonus + tightnessScore * 8;
+
+    if (isStrongMatch) {
+      if (!bestExact || totalScore > bestExact.score) {
+        bestExact = { product, score: totalScore };
+      }
+    } else if (alphaTokens.length > 0) {
+      // Ghi nhận gợi ý gần nhất cùng dòng sản phẩm (ví dụ hỏi iPhone 16 Pro -> gợi ý iPhone 15 Pro Max)
+      const alphaMatches = alphaTokens.filter(
+        (tok) => nameTokenSet.has(tok) || (tok.length >= 3 && nameNorm.includes(tok)),
+      ).length;
+      if (alphaMatches >= 1) {
+        const closestScore = alphaMatches * 10 + stockBonus + tightnessScore * 4;
+        if (!bestClosest || closestScore > bestClosest.score) {
+          bestClosest = { product, score: closestScore };
+        }
+      }
+    }
+  }
+
+  return {
+    match: bestExact ? bestExact.product : null,
+    closest: bestClosest ? bestClosest.product : null,
+  };
 }

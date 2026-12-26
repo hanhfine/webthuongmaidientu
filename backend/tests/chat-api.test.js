@@ -437,4 +437,127 @@ describe('POST /api/chat/messages', () => {
     assert.equal(emptyRes.body.cards.length, 0);
     assert.deepEqual(emptyRes.body.guestContext.filters, {});
   });
+
+  it('hỗ trợ luồng tư vấn chọn mẫu 2 bước (hỏi nhu cầu -> chốt 1 mẫu chuẩn nhất) và tự hủy cờ khi đổi chủ đề', async () => {
+    const phoneCat = await createCategory('Điện thoại');
+    const laptopCat = await createCategory('Laptop');
+    const iphone = await createProduct({
+      name: 'iPhone 16 Pro 128GB Titan Sa Mạc',
+      categoryId: phoneCat._id,
+      brand: 'Apple',
+      price: 28_990_000,
+      stock: 5,
+      specs: { RAM: '8GB', Pin: '3582 mAh', 'Vi xử lý': 'Apple A18 Pro', 'Màn hình': '6.3 inch OLED 120Hz' },
+    });
+    const poco = await createProduct({
+      name: 'Xiaomi POCO F6 Pro 5G 12GB/256GB Trắng',
+      categoryId: phoneCat._id,
+      brand: 'Xiaomi',
+      price: 12_490_000,
+      stock: 8,
+      specs: { RAM: '12GB', Pin: '5000 mAh', 'Vi xử lý': 'Snapdragon 8 Gen 2', 'Màn hình': '6.67 inch AMOLED 120Hz' },
+    });
+    const laptop = await createProduct({
+      name: 'MacBook Air M3 16GB',
+      categoryId: laptopCat._id,
+      brand: 'Apple',
+      price: 27_000_000,
+      stock: 4,
+      specs: { RAM: '16GB', SSD: '512GB', 'Vi xử lý': 'Apple M3' },
+    });
+
+    let extractCalls = 0;
+    let lastChoiceMode = null;
+    const choiceAdapter = createMockAdapter({
+      async extractIntent() {
+        extractCalls += 1;
+        return { intent: 'recommend', set: {}, clear: [], positions: [] };
+      },
+      async rankAndExplain({ candidates, choiceMode }) {
+        lastChoiceMode = Boolean(choiceMode);
+        const top = candidates[0];
+        return {
+          topPickId: top.id,
+          orderedIds: candidates.slice(0, 2).map((c) => c.id),
+          summary: `Bạn nên chọn ${top.name} vì phù hợp nhất với nhu cầu chơi game và tiết kiệm chi phí.`,
+          reasons: {
+            [top.id]: `Giá tốt hơn và RAM/pin tối ưu cho chơi game (${top.name}).`,
+          },
+        };
+      },
+    });
+
+    const testApp = createApp({ chatConfig: ENABLED_CHAT_CONFIG, chatAdapter: choiceAdapter });
+
+    // 1) Chưa có sản phẩm nào trước đó mà hỏi "theo bạn tôi nên chọn cái nào" -> nhắc nhẹ, không báo từ khóa rác
+    const noCtxRes = await request(testApp)
+      .post('/api/chat/messages')
+      .send(makeChatBody({ text: 'theo bạn tôi nên chọn cái nào' }));
+    assert.equal(noCtxRes.status, 200);
+    assert.equal(noCtxRes.body.cards.length, 0);
+    assert.doesNotMatch(noCtxRes.body.reply, /theo nên chọn/i);
+    assert.equal(extractCalls, 0);
+
+    // 2) Sau khi so sánh 2 máy, hỏi "theo bạn tôi nên chọn cái nào" -> hỏi ngược nhu cầu và bật awaitingChoiceNeed
+    const compareContext = {
+      filters: { category: 'Điện thoại' },
+      lastShownIds: [String(iphone._id), String(poco._id)],
+    };
+    const turn1Res = await request(testApp)
+      .post('/api/chat/messages')
+      .send(makeChatBody({ text: 'theo bạn tôi nên chọn cái nào', guestContext: compareContext }));
+    assert.equal(turn1Res.status, 200);
+    assert.equal(turn1Res.body.cards.length, 0);
+    assert.match(turn1Res.body.reply, /iPhone 16 Pro/i);
+    assert.match(turn1Res.body.reply, /POCO F6 Pro/i);
+    assert.equal(turn1Res.body.guestContext.filters.awaitingChoiceNeed, true);
+    assert.deepEqual(turn1Res.body.guestContext.lastShownIds, [String(iphone._id), String(poco._id)]);
+    assert.equal(extractCalls, 0);
+
+    // 3) Trả lời nhu cầu ở lượt 2 -> chốt duy nhất 1 thẻ chuẩn nhất (POCO F6 Pro), tắt awaitingChoiceNeed
+    const turn2Res = await request(testApp)
+      .post('/api/chat/messages')
+      .send(
+        makeChatBody({
+          text: 'mình hay chơi game và ưu tiên tiết kiệm tiền',
+          guestContext: turn1Res.body.guestContext,
+        }),
+      );
+    assert.equal(turn2Res.status, 200);
+    assert.equal(lastChoiceMode, true);
+    assert.equal(turn2Res.body.cards.length, 1);
+    assert.equal(turn2Res.body.cards[0].productId, String(poco._id));
+    assert.equal(turn2Res.body.cards[0].isTopPick, true);
+    assert.equal(turn2Res.body.guestContext.filters.awaitingChoiceNeed, undefined);
+    assert.equal(turn2Res.body.guestContext.lastShownIds[0], String(poco._id));
+    assert.equal(extractCalls, 0);
+
+    // 4) Nêu sẵn nhu cầu ngay lúc hỏi "nên chọn cái nào" -> nhảy thẳng tới chốt mẫu (không cần hỏi lại)
+    const directRes = await request(testApp)
+      .post('/api/chat/messages')
+      .send(
+        makeChatBody({
+          text: 'theo bạn nên chọn cái nào để tiết kiệm ngân sách',
+          guestContext: compareContext,
+        }),
+      );
+    assert.equal(directRes.status, 200);
+    assert.equal(directRes.body.cards.length, 1);
+    assert.equal(directRes.body.cards[0].productId, String(poco._id));
+    assert.equal(directRes.body.guestContext.filters.awaitingChoiceNeed, undefined);
+
+    // 5) Đổi ý tìm danh mục khác trong lúc đang awaitingChoiceNeed -> tự hủy cờ và tìm đúng laptop
+    const switchRes = await request(testApp)
+      .post('/api/chat/messages')
+      .send(
+        makeChatBody({
+          text: 'thôi tìm laptop RAM 16GB đi',
+          guestContext: turn1Res.body.guestContext,
+        }),
+      );
+    assert.equal(switchRes.status, 200);
+    assert.equal(switchRes.body.guestContext.filters.awaitingChoiceNeed, undefined);
+    assert.equal(switchRes.body.cards.length, 1);
+    assert.equal(switchRes.body.cards[0].productId, String(laptop._id));
+  });
 });

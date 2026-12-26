@@ -25,6 +25,7 @@ import {
   filterByAccessorySubType,
   filterByKeywordTokens,
   filterByLaptopSubType,
+  findBestProductMatchForQuery,
   mergeFilters,
   rankProductsDeterministic,
   sanitizeDescription,
@@ -387,16 +388,17 @@ function hasSpecificSearchPreference(filters = {}) {
 function applyPostQueryFilters(rawProducts, { intent, mergedFilters, effectiveSubType, effectiveQ }) {
   let list = Array.isArray(rawProducts) ? rawProducts : [];
 
+  // Luồng so sánh giữ nguyên các sản phẩm đã chọn rõ ràng, không lọc lại theo minRamGb cũ
+  if (intent === 'compare') {
+    return list;
+  }
+
   // Lọc bổ sung RAM tối thiểu dựa trên specs.RAM (không suy ra từ SSD/Bộ nhớ)
   if (typeof mergedFilters.minRamGb === 'number') {
     list = list.filter((p) => {
       const { ramGb } = extractAllowedSpecs(p.specs);
       return ramGb !== null && ramGb >= mergedFilters.minRamGb;
     });
-  }
-
-  if (intent === 'compare') {
-    return list;
   }
 
   // Lớp 1: lọc nghiêm ngặt theo nhóm con Phụ kiện hoặc Laptop/Tablet/Màn hình
@@ -432,6 +434,133 @@ function buildAskNeedsReply(category) {
     return 'Bạn đang cần phụ kiện loại nào (tai nghe, chuột, bàn phím, sạc dự phòng, ổ cứng...) và trong tầm giá khoảng bao nhiêu để mình gợi ý đúng mẫu nhé?';
   }
   return 'Bạn muốn tìm Điện thoại trong tầm giá khoảng bao nhiêu và ưu tiên nhu cầu nào (chơi game/cấu hình mạnh, chụp ảnh đẹp, pin trâu, hay thích hãng nào) để mình lọc đúng mẫu cho bạn nhé?';
+}
+
+// Tạo bản sao bộ lọc đã gỡ cờ awaitingChoiceNeed để không dính sang các lượt khác
+function withoutAwaitingChoiceNeed(filters = {}) {
+  if (!filters || typeof filters !== 'object' || !filters.awaitingChoiceNeed) {
+    return filters && typeof filters === 'object' ? { ...filters } : {};
+  }
+  const cleaned = { ...filters };
+  delete cleaned.awaitingChoiceNeed;
+  return cleaned;
+}
+
+// Tạo câu hỏi ngược lại nhu cầu sử dụng gắn đúng tên 2–3 sản phẩm khách đang phân vân
+function buildAskChoiceNeedReply(candidates) {
+  const names = candidates.map((p) => p.name).filter(Boolean);
+  const joinedNames =
+    names.length === 2
+      ? `${names[0]} và ${names[1]}`
+      : `${names.slice(0, -1).join(', ')} và ${names[names.length - 1]}`;
+
+  const combinedLower = names.join(' ').toLowerCase();
+  let needHints = 'chơi game/hiệu năng mạnh, chụp ảnh/quay video đẹp, pin trâu, màn hình đẹp hay tiết kiệm ngân sách';
+  if (/(?:macbook|thinkpad|laptop|vivobook|zenbook|ideapad|inspiron|xps|pavilion|legion)/i.test(combinedLower)) {
+    needHints = 'học tập/văn phòng, lập trình, chơi game/đồ họa, mỏng nhẹ dễ mang theo, pin lâu hay tiết kiệm ngân sách';
+  } else if (/(?:tai nghe|airpods|earbuds|loa|chuột|bàn phím|đồng hồ|sạc|ổ cứng|ssd|ốp|hub|pencil)/i.test(combinedLower)) {
+    needHints = 'tính năng/chất lượng nổi bật, độ bền/pin, sự gọn nhẹ hay tiết kiệm ngân sách';
+  }
+
+  return `Giữa ${joinedNames}, bạn đang ưu tiên nhu cầu nào nhất (${needHints})? Cho mình biết nhu cầu của bạn để mình chọn mẫu chuẩn nhất nhé!`;
+}
+
+// Kiểm tra khách có đang chuyển sang chủ đề mới thay vì trả lời nhu cầu chốt mẫu hay không
+function isTopicSwitchWhileAwaitingChoice(rawText, rule, candidates) {
+  const lower = String(rawText || '').toLowerCase();
+
+  // Từ chối giữ luồng chọn mẫu khi khách hỏi câu ngoài phạm vi mua sắm
+  if (/(?:viết\s+thơ|viet\s+tho|bài\s+thơ|bai\s+tho|kể\s+chuyện|ke\s+chuyen|thời\s+tiết|thoi\s+tiet|giải\s+toán|giai\s+toan|làm\s+toán|lam\s+toan|dịch\s+sang|dich\s+sang|viết\s+code|viet\s+code|viết\s+văn|viet\s+van)/i.test(lower)) {
+    return true;
+  }
+
+  if (rule.isBroadListing || rule.resetFilters) {
+    return true;
+  }
+
+  // Khách muốn chuyển sang hãng/mẫu khác ngoài danh sách đang phân vân
+  if (/(?:hãng\s+khác|hang\s+khac|mẫu\s+khác|mau\s+khac|con\s+khác|con\s+khac|sản\s+phẩm\s+khác|san\s+pham\s+khac|máy\s+khác|may\s+khac)/i.test(lower)) {
+    return true;
+  }
+
+  // Khách chủ động gõ lệnh tìm kiếm danh mục sản phẩm mới
+  if (/(?:tìm|tim|mua|xem|bán|ban|gợi\s+ý|goi\s+y)\s+(?:điện\s+thoại|dien\s+thoai|laptop|phụ\s+kiện|phu\s+kien|tai\s+nghe|chuột|chuot|loa|bàn\s+phím|ban\s+phim|máy\s+tính\s+bảng|may\s+tinh\s+bang|màn\s+hình|man\s+hinh)/i.test(lower)) {
+    return true;
+  }
+
+  const candidateBrands = new Set(candidates.map((p) => String(p?.brand || '').toLowerCase()).filter(Boolean));
+  if (rule.set?.brand && !candidateBrands.has(String(rule.set.brand).toLowerCase())) {
+    return true;
+  }
+
+  // Khách chuyển sang một nhóm con khác (ví dụ đang chọn điện thoại lại hỏi tai nghe/chuột/laptop)
+  if (rule.set?.subType) {
+    const matchedSubType =
+      ACCESSORY_SUBTYPE_KEYS.has(rule.set.subType)
+        ? filterByAccessorySubType(candidates, rule.set.subType)
+        : filterByLaptopSubType(candidates, rule.set.subType);
+    if (matchedSubType.length === 0) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+// Xếp hạng tất định các mẫu đang phân vân theo nhu cầu, ngân sách và hãng khách vừa nêu (dùng làm đầu vào & fallback)
+function rankChoiceCandidatesDeterministic(candidates, rule, rawText = '') {
+  const lower = String(rawText || '').toLowerCase();
+  const preferredBrand = rule.set?.brand ? String(rule.set.brand).toLowerCase() : null;
+  const excludedSet = new Set((rule.set?.excludedBrands || []).map((b) => String(b).toLowerCase()));
+  const maxPrice = typeof rule.set?.maxPrice === 'number' ? rule.set.maxPrice : null;
+  const minPrice = typeof rule.set?.minPrice === 'number' ? rule.set.minPrice : null;
+  const wantsBudget =
+    (Array.isArray(rule.set?.needs) && rule.set.needs.includes('budget')) ||
+    rule.set?.sortBy === 'price_asc' ||
+    /(?:rẻ\s+hơn|re\s+hon|tiết\s+kiệm|tiet\s+kiem|giá\s+rẻ|gia\s+re|ngân\s+sách|ngan\s+sach|hạn\s+chế|han\s+che|sinh\s+viên|sinh\s+vien|giá\s+tốt|gia\s+tot)/i.test(lower);
+  const wantsCameraOrPremium =
+    /(?:chụp\s+ảnh|chup\s+anh|chụp\s+hình|chup\s+hinh|camera|quay\s+phim|quay\s+video|cao\s+cấp|cao\s+cap|sang\s+trọng|sang\s+trong|nhỏ\s+gọn|nho\s+gon|hệ\s+sinh\s+thái|he\s+sinh\s+thai)/i.test(lower);
+
+  const baseFilters = {
+    needs: Array.isArray(rule.set?.needs) ? rule.set.needs : [],
+    sortBy: wantsBudget ? 'price_asc' : rule.set?.sortBy || null,
+  };
+  const baseRanked = rankProductsDeterministic(candidates, baseFilters);
+  const baseRankIndex = new Map(baseRanked.map((p, idx) => [String(p._id), idx]));
+
+  const scored = candidates.map((product) => {
+    const price = Number(product.price) || 0;
+    const brandLower = String(product.brand || '').toLowerCase();
+    let score = 0;
+
+    if (product.isActive === true && Number(product.stock) > 0) score += 20;
+    if (preferredBrand && brandLower === preferredBrand) score += 50;
+    if (excludedSet.has(brandLower)) score -= 50;
+    if (maxPrice !== null) {
+      score += price <= maxPrice ? 40 : -20;
+    }
+    if (minPrice !== null && price >= minPrice) {
+      score += 15;
+    }
+    if (wantsBudget) {
+      score -= Math.round(price / 2_000_000);
+    } else if (wantsCameraOrPremium && price >= 20_000_000) {
+      score += 10;
+    }
+
+    return {
+      product,
+      score,
+      baseIndex: baseRankIndex.get(String(product._id)) ?? 99,
+    };
+  });
+
+  scored.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score;
+    return a.baseIndex - b.baseIndex;
+  });
+
+  return scored.map((entry) => entry.product);
 }
 
 // Ghi log metadata tối giản phục vụ vận hành (tuyệt đối không ghi nội dung chat, inputHash hay PII)
@@ -472,6 +601,8 @@ async function executeChatInference({
   checkedAt,
 }) {
   const rule = extractRuleFilters(input.text);
+  const cleanPrevFilters = withoutAwaitingChoiceNeed(prevFilters);
+  const isAwaitingChoiceNeed = Boolean(prevFilters?.awaitingChoiceNeed);
 
   if (rule.quickIntent === 'reset') {
     return {
@@ -499,7 +630,7 @@ async function executeChatInference({
       action: null,
       degraded: false,
       errorCode: null,
-      nextFilters: prevFilters,
+      nextFilters: cleanPrevFilters,
       nextLastShownIds: lastShownIds,
     };
   }
@@ -517,7 +648,7 @@ async function executeChatInference({
       action: { type: 'show_orders', authenticated: Boolean(user) },
       degraded: false,
       errorCode: null,
-      nextFilters: prevFilters,
+      nextFilters: cleanPrevFilters,
       nextLastShownIds: lastShownIds,
     };
   }
@@ -533,7 +664,7 @@ async function executeChatInference({
       action: null,
       degraded: false,
       errorCode: null,
-      nextFilters: prevFilters,
+      nextFilters: cleanPrevFilters,
       nextLastShownIds: lastShownIds,
     };
   }
@@ -554,7 +685,7 @@ async function executeChatInference({
         action: null,
         degraded: false,
         errorCode: null,
-        nextFilters: prevFilters,
+        nextFilters: cleanPrevFilters,
         nextLastShownIds: lastShownIds,
       };
     }
@@ -585,15 +716,16 @@ async function executeChatInference({
           action: null,
           degraded: false,
           errorCode: null,
-          nextFilters: prevFilters,
+          nextFilters: cleanPrevFilters,
           nextLastShownIds: lastShownIds.length > 0 ? lastShownIds : [card.productId],
         };
       }
     }
   }
 
-  // Xử lý nhanh yêu cầu so sánh khi đã có ít nhất 2 sản phẩm mục tiêu trong ngữ cảnh
-  if (rule.quickIntent === 'compare' && lastShownIds.length >= 2) {
+  // Xử lý nhanh yêu cầu so sánh theo vị trí khi không nêu tên cụ thể và đã có ít nhất 2 sản phẩm trong ngữ cảnh
+  const hasNamedCompareTargets = Array.isArray(rule.compareTargets) && rule.compareTargets.length >= 2;
+  if (rule.quickIntent === 'compare' && !hasNamedCompareTargets && lastShownIds.length >= 2) {
     const targetIds =
       rule.positions.length >= 2
         ? resolveTargetIdsByPositions(rule.positions, lastShownIds, null)
@@ -616,9 +748,60 @@ async function executeChatInference({
           action: null,
           degraded: false,
           errorCode: null,
-          nextFilters: prevFilters,
+          nextFilters: cleanPrevFilters,
           nextLastShownIds: ordered.map((p) => String(p._id)),
         };
+      }
+    }
+  }
+
+  // Lượt 1 luồng tư vấn chọn mẫu: khách hỏi "nên chọn cái nào" nhưng chưa nêu nhu cầu -> hỏi lại nhu cầu gắn đúng tên các mẫu đang xem
+  if (rule.isChoiceAdvice && !isAwaitingChoiceNeed && !rule.hasChoiceCriteria) {
+    if (lastShownIds.length >= 2) {
+      const found = await findPublicForAssistant({ productIds: lastShownIds, limit: 3 });
+      const byId = new Map(found.map((p) => [String(p._id), p]));
+      const orderedCandidates = lastShownIds.map((id) => byId.get(id)).filter(Boolean);
+      if (orderedCandidates.length >= 2) {
+        return {
+          intent: 'recommend',
+          reply: buildAskChoiceNeedReply(orderedCandidates),
+          cards: [],
+          comparison: null,
+          cartPreview: null,
+          action: null,
+          degraded: false,
+          errorCode: null,
+          nextFilters: { ...cleanPrevFilters, awaitingChoiceNeed: true },
+          nextLastShownIds: orderedCandidates.map((p) => String(p._id)),
+        };
+      }
+    }
+    return {
+      intent: 'recommend',
+      reply:
+        'Mình chưa thấy các mẫu bạn đang phân vân. Bạn hãy nêu tên 2 sản phẩm muốn so sánh hoặc cho mình biết loại thiết bị và tầm giá để mình tư vấn chọn giúp nhé!',
+      cards: [],
+      comparison: null,
+      cartPreview: null,
+      action: null,
+      degraded: false,
+      errorCode: null,
+      nextFilters: cleanPrevFilters,
+      nextLastShownIds: lastShownIds,
+    };
+  }
+
+  // Chuẩn bị luồng chốt 1 lựa chọn chuẩn nhất khi khách trả lời nhu cầu (lượt 2) hoặc nêu sẵn nhu cầu ngay lúc hỏi chọn mẫu
+  let choiceCandidates = null;
+  if (lastShownIds.length >= 2 && (isAwaitingChoiceNeed || (rule.isChoiceAdvice && rule.hasChoiceCriteria))) {
+    const found = await findPublicForAssistant({ productIds: lastShownIds, limit: 3 });
+    const byId = new Map(found.map((p) => [String(p._id), p]));
+    const orderedCandidates = lastShownIds.map((id) => byId.get(id)).filter(Boolean);
+    if (orderedCandidates.length >= 2) {
+      const switchedTopic =
+        isAwaitingChoiceNeed && isTopicSwitchWhileAwaitingChoice(input.text, rule, orderedCandidates);
+      if (!switchedTopic) {
+        choiceCandidates = orderedCandidates;
       }
     }
   }
@@ -629,39 +812,142 @@ async function executeChatInference({
   let errorCode = null;
 
   try {
-    // Bước 1: gọi LLM trích xuất ý định + bộ lọc, fallback sang bộ luật nếu lỗi
+    // Lượt 2 luồng tư vấn chọn mẫu: phân tích đúng nhu cầu trên 2–3 mẫu đang phân vân và chốt 1 mẫu chuẩn nhất
+    if (choiceCandidates) {
+      const rankedChoice = rankChoiceCandidatesDeterministic(choiceCandidates, rule, input.text);
+      const candidateMap = new Map(rankedChoice.map((p) => [String(p._id), p]));
+      let winner = rankedChoice[0];
+      let winnerReason = buildDeterministicReason(winner, true);
+      let summary = `Dựa trên nhu cầu của bạn, bạn nên chọn ${winner.name} (${Number(winner.price).toLocaleString('vi-VN')} ₫) vì phù hợp nhất trong các mẫu đang so sánh.`;
+
+      const choiceFiltersForLlm = {
+        ...cleanPrevFilters,
+        ...(Array.isArray(rule.set?.needs) && rule.set.needs.length > 0 ? { needs: rule.set.needs } : {}),
+        ...(typeof rule.set?.maxPrice === 'number' ? { maxPrice: rule.set.maxPrice } : {}),
+        ...(typeof rule.set?.minPrice === 'number' ? { minPrice: rule.set.minPrice } : {}),
+        ...(rule.set?.sortBy ? { sortBy: rule.set.sortBy } : {}),
+      };
+
+      if (deadline.remainingMs() > MIN_STEP2_BUDGET_MS) {
+        try {
+          const llmCandidates = rankedChoice.map(toLlmCandidate);
+          const rawStep2 = await limiter.run(
+            () =>
+              adapter.rankAndExplain({
+                text: input.text,
+                intent: 'recommend',
+                filters: choiceFiltersForLlm,
+                candidates: llmCandidates,
+                choiceMode: true,
+                signal: deadline.signal,
+              }),
+            deadline.signal,
+          );
+          const parsedStep2 = rankAndExplainOutputSchema.safeParse(rawStep2);
+          if (!parsedStep2.success) {
+            degraded = true;
+            errorCode = 'STEP2_SCHEMA_INVALID';
+          } else {
+            const { topPickId, orderedIds, summary: rawSummary, reasons } = parsedStep2.data;
+            const reasonKeys = Object.keys(reasons || {});
+            const allReasonKeysValid =
+              reasonKeys.length <= rankedChoice.length && reasonKeys.every((id) => candidateMap.has(id));
+            const allIdsValid =
+              candidateMap.has(topPickId) && orderedIds.every((id) => candidateMap.has(id)) && allReasonKeysValid;
+
+            if (!allIdsValid) {
+              degraded = true;
+              errorCode = 'STEP2_HALLUCINATED_ID';
+            } else {
+              winner = candidateMap.get(topPickId);
+              summary = sanitizeDescription(rawSummary, 500) || summary;
+              if (typeof reasons[topPickId] === 'string' && reasons[topPickId].trim()) {
+                winnerReason = sanitizeDescription(reasons[topPickId], 240);
+              }
+            }
+          }
+        } catch (err) {
+          if (externalSignal?.aborted) {
+            throw new AppError(499, 'REQUEST_ABORTED', 'Yêu cầu đã bị hủy');
+          }
+          if (err instanceof AppError && (err.status === 429 || err.status === 499)) {
+            throw err;
+          }
+          degraded = true;
+          errorCode = err?.code || 'STEP2_FAILED';
+        }
+      }
+
+      const winnerId = String(winner._id);
+      const winnerCard = buildProductCard(winner, {
+        isTopPick: true,
+        reason: winnerReason,
+        checkedAt,
+      });
+      // Đưa mẫu thắng cuộc lên đầu lastShownIds nhưng vẫn giữ các mẫu còn lại để khách có thể hỏi đổi nhu cầu ở lượt sau
+      const nextLastShownIds = [
+        winnerId,
+        ...choiceCandidates.map((p) => String(p._id)).filter((id) => id !== winnerId),
+      ].slice(0, 3);
+
+      return {
+        intent: 'recommend',
+        reply: summary,
+        cards: [winnerCard],
+        comparison: null,
+        cartPreview: null,
+        action: null,
+        degraded,
+        errorCode,
+        nextFilters: cleanPrevFilters,
+        nextLastShownIds,
+      };
+    }
+
+    // Bước 1: bỏ qua LLM bước 1 khi người dùng đã nêu rõ tên 2–3 sản phẩm cần so sánh để tiết kiệm thời gian và tránh đoán sai
     let extracted = null;
-    try {
-      const rawStep1 = await limiter.run(
-        () =>
-          adapter.extractIntent({
-            text: input.text,
-            currentFilters: prevFilters,
-            hasLastShown: lastShownIds.length > 0,
-            pageProductId,
-            signal: deadline.signal,
-          }),
-        deadline.signal,
-      );
-      const parsedStep1 = extractIntentOutputSchema.safeParse(rawStep1);
-      if (parsedStep1.success) {
-        extracted = supplementExtractedWithRules(parsedStep1.data, rule, input.text);
-      } else {
+    if (hasNamedCompareTargets) {
+      extracted = {
+        intent: 'compare',
+        set: {},
+        clear: [],
+        resetFilters: false,
+        positions: [],
+        quantity: 1,
+      };
+    } else {
+      try {
+        const rawStep1 = await limiter.run(
+          () =>
+            adapter.extractIntent({
+              text: input.text,
+              currentFilters: cleanPrevFilters,
+              hasLastShown: lastShownIds.length > 0,
+              pageProductId,
+              signal: deadline.signal,
+            }),
+          deadline.signal,
+        );
+        const parsedStep1 = extractIntentOutputSchema.safeParse(rawStep1);
+        if (parsedStep1.success) {
+          extracted = supplementExtractedWithRules(parsedStep1.data, rule, input.text);
+        } else {
+          degraded = true;
+          errorCode = 'STEP1_SCHEMA_INVALID';
+        }
+      } catch (err) {
+        if (externalSignal?.aborted) {
+          throw new AppError(499, 'REQUEST_ABORTED', 'Yêu cầu đã bị hủy');
+        }
+        if (err instanceof AppError && (err.status === 429 || err.status === 499)) {
+          throw err;
+        }
+        if (deadline.remainingMs() <= 0 || err?.code === 'CHAT_TIMEOUT') {
+          throw new AppError(504, 'CHAT_TIMEOUT', 'Trợ lý phản hồi quá thời gian cho phép');
+        }
         degraded = true;
-        errorCode = 'STEP1_SCHEMA_INVALID';
+        errorCode = err?.code || 'STEP1_FAILED';
       }
-    } catch (err) {
-      if (externalSignal?.aborted) {
-        throw new AppError(499, 'REQUEST_ABORTED', 'Yêu cầu đã bị hủy');
-      }
-      if (err instanceof AppError && (err.status === 429 || err.status === 499)) {
-        throw err;
-      }
-      if (deadline.remainingMs() <= 0 || err?.code === 'CHAT_TIMEOUT') {
-        throw new AppError(504, 'CHAT_TIMEOUT', 'Trợ lý phản hồi quá thời gian cho phép');
-      }
-      degraded = true;
-      errorCode = err?.code || 'STEP1_FAILED';
     }
 
     if (externalSignal?.aborted) {
@@ -701,7 +987,7 @@ async function executeChatInference({
         action: { type: 'show_orders', authenticated: Boolean(user) },
         degraded,
         errorCode,
-        nextFilters: prevFilters,
+        nextFilters: cleanPrevFilters,
         nextLastShownIds: lastShownIds,
       };
     }
@@ -717,7 +1003,7 @@ async function executeChatInference({
         action: null,
         degraded,
         errorCode,
-        nextFilters: prevFilters,
+        nextFilters: cleanPrevFilters,
         nextLastShownIds: lastShownIds,
       };
     }
@@ -733,7 +1019,7 @@ async function executeChatInference({
         action: null,
         degraded,
         errorCode,
-        nextFilters: prevFilters,
+        nextFilters: cleanPrevFilters,
         nextLastShownIds: lastShownIds,
       };
     }
@@ -749,7 +1035,7 @@ async function executeChatInference({
         action: null,
         degraded,
         errorCode,
-        nextFilters: prevFilters,
+        nextFilters: cleanPrevFilters,
         nextLastShownIds: lastShownIds,
       };
     }
@@ -774,7 +1060,7 @@ async function executeChatInference({
           action: null,
           degraded,
           errorCode,
-          nextFilters: prevFilters,
+          nextFilters: cleanPrevFilters,
           nextLastShownIds: [card.productId],
         };
       }
@@ -796,7 +1082,7 @@ async function executeChatInference({
           action: null,
           degraded,
           errorCode,
-          nextFilters: prevFilters,
+          nextFilters: cleanPrevFilters,
           nextLastShownIds: lastShownIds,
         };
       }
@@ -829,7 +1115,7 @@ async function executeChatInference({
             action: null,
             degraded,
             errorCode,
-            nextFilters: prevFilters,
+            nextFilters: cleanPrevFilters,
             nextLastShownIds: lastShownIds.length > 0 ? lastShownIds : [card.productId],
           };
         }
@@ -886,12 +1172,83 @@ async function executeChatInference({
     const effectiveQ = typeof mergedFilters.q === 'string' && mergedFilters.q.trim() ? mergedFilters.q.trim() : undefined;
 
     let products = [];
-    if (intent === 'compare' && lastShownIds.length >= 2) {
+    if (intent === 'compare' && hasNamedCompareTargets) {
+      // Tìm từng sản phẩm khớp theo tên trong danh mục thật để so sánh chính xác hoặc báo trung thực khi thiếu mẫu
+      const allActiveProducts = await findPublicForAssistant({ inStockOnly: false });
+      const matchedProducts = [];
+      const matchedIds = new Set();
+      const missingEntries = [];
+
+      for (const targetName of rule.compareTargets) {
+        const { match, closest } = findBestProductMatchForQuery(allActiveProducts, targetName);
+        if (match && !matchedIds.has(String(match._id))) {
+          matchedIds.add(String(match._id));
+          matchedProducts.push(match);
+        } else if (!match) {
+          missingEntries.push({ targetName, closest });
+        }
+      }
+
+      // Khi có sản phẩm người dùng hỏi chưa tồn tại trong shop, báo thẳng trung thực và gợi ý mẫu gần nhất
+      if (missingEntries.length > 0) {
+        const missingDescriptions = missingEntries.map(({ targetName, closest }) =>
+          closest
+            ? `"${targetName}" (mẫu gần nhất hiện có: ${closest.name})`
+            : `"${targetName}"`,
+        );
+        const suggestedProducts = [...matchedProducts];
+        for (const { closest } of missingEntries) {
+          if (closest && !suggestedProducts.some((p) => String(p._id) === String(closest._id))) {
+            suggestedProducts.push(closest);
+          }
+        }
+        const previewCards = suggestedProducts.slice(0, 3).map((p, idx) =>
+          buildProductCard(p, {
+            isTopPick: idx === 0,
+            reason: buildDeterministicReason(p, idx === 0),
+            checkedAt,
+          }),
+        );
+        const followUpHint =
+          previewCards.length >= 2
+            ? ` Bạn có muốn mình so sánh ${previewCards[0].name} và ${previewCards[1].name} không?`
+            : ' Bạn thử kiểm tra lại tên sản phẩm hoặc chọn từ danh mục hiện có nhé.';
+        return {
+          intent: 'compare',
+          reply: `Hiện cửa hàng chưa có sản phẩm ${missingDescriptions.join(', ')}.${followUpHint}`,
+          cards: previewCards,
+          comparison: null,
+          cartPreview: null,
+          action: null,
+          degraded,
+          errorCode,
+          nextFilters: cleanPrevFilters,
+          nextLastShownIds: previewCards.map((c) => c.productId),
+        };
+      }
+
+      products = matchedProducts;
+    } else if (intent === 'compare' && lastShownIds.length >= 2) {
       const targetIds = resolveTargetIdsByPositions(extracted.positions, lastShownIds, null);
       const idsToLoad = targetIds.length >= 2 ? targetIds : lastShownIds.slice(0, 3);
       const loaded = await findPublicForAssistant({ productIds: idsToLoad, limit: 3 });
       const byId = new Map(loaded.map((p) => [String(p._id), p]));
       products = idsToLoad.map((id) => byId.get(id)).filter(Boolean);
+    } else if (intent === 'compare') {
+      // Không có đủ 2 sản phẩm mục tiêu để so sánh: hướng dẫn rõ thay vì bốc đại sản phẩm khác
+      return {
+        intent: 'compare',
+        reply:
+          'Bạn hãy nêu rõ tên 2 sản phẩm muốn so sánh (ví dụ: "so sánh iPhone 15 Pro Max và POCO F6 Pro") hoặc tìm danh sách sản phẩm trước rồi chọn nhé.',
+        cards: [],
+        comparison: null,
+        cartPreview: null,
+        action: null,
+        degraded,
+        errorCode,
+        nextFilters: cleanPrevFilters,
+        nextLastShownIds: lastShownIds,
+      };
     } else {
       products = await findPublicForAssistant({
         category: mergedFilters.category,
@@ -987,7 +1344,7 @@ async function executeChatInference({
         ? `Hiện không tìm thấy sản phẩm nào khớp với tiêu chí (${filterDesc}).${priceHint} Bạn thử nới lỏng tầm giá, đổi hãng hoặc nhắn "reset" để tìm lại nhé.`
         : 'Hiện không tìm thấy sản phẩm nào khớp hoàn toàn với tiêu chí của bạn. Bạn thử nới lỏng tầm giá hoặc đổi hãng xem nhé.';
       // Không lưu dính bộ lọc không ra kết quả vào ngữ cảnh để tránh làm kẹt các lượt hỏi tiếp theo
-      const safeNextFilters = lastShownIds.length > 0 ? prevFilters : {};
+      const safeNextFilters = lastShownIds.length > 0 ? cleanPrevFilters : {};
       return {
         intent,
         reply: emptyReply,
@@ -1054,14 +1411,14 @@ async function executeChatInference({
             errorCode = !allIdsValid ? 'STEP2_HALLUCINATED_ID' : 'STEP2_COMPARE_TOO_FEW';
           } else {
             selectedProducts = dedupedIds.map((id) => candidateMap.get(id)).filter(Boolean);
-            summary = sanitizeDescription(rawSummary, 350) || summary;
+            summary = sanitizeDescription(rawSummary, 500) || summary;
             for (const id of dedupedIds) {
               if (typeof reasons[id] === 'string' && reasons[id].trim()) {
-                reasonsById[id] = sanitizeDescription(reasons[id], 200);
+                reasonsById[id] = sanitizeDescription(reasons[id], 240);
               }
             }
             if (typeof rawNote === 'string' && rawNote.trim()) {
-              comparisonNote = sanitizeDescription(rawNote, 280);
+              comparisonNote = sanitizeDescription(rawNote, 320);
             }
           }
         }
